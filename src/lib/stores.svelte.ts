@@ -78,6 +78,7 @@ class AppStore {
         this.loadTakes();
       }),
       events.orphansChanged(() => this.loadOrphans()),
+      events.autoStopped((m) => this.toast("info", `Stopped after ${m} minute${m === 1 ? "" : "s"} of silence.`)),
       events.log((l) => {
         this.logs.push(l);
         if (this.logs.length > LOG_LIMIT) this.logs.splice(0, this.logs.length - LOG_LIMIT);

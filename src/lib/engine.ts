@@ -64,6 +64,7 @@ export interface Settings {
   globalHotkeyEnabled: boolean;
   globalHotkey: string;
   closeToTray: boolean;
+  autoStopSilenceMinutes: number;
   theme: "system" | "dark" | "light";
   autoUpdate: boolean;
   window: unknown;
@@ -136,4 +137,5 @@ export const events = {
   takeSaved: (cb: (t: TakeInfo) => void): Promise<UnlistenFn> => listen<TakeInfo>("take-saved", (e) => cb(e.payload)),
   orphansChanged: (cb: () => void): Promise<UnlistenFn> => listen("orphans-changed", () => cb()),
   log: (cb: (l: LogLine) => void): Promise<UnlistenFn> => listen<LogLine>("log", (e) => cb(e.payload)),
+  autoStopped: (cb: (minutes: number) => void): Promise<UnlistenFn> => listen<number>("auto-stopped", (e) => cb(e.payload)),
 };

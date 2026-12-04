@@ -427,6 +427,9 @@ fn spawn_ticker(app: AppHandle) {
         .spawn(move || {
             let mut last_tray = Instant::now();
             let mut was_active = false;
+            let mut last_sound = Instant::now();
+            // -50 dBFS: below this on both sources counts as silence.
+            const SILENCE: f32 = 0.003_16;
             loop {
                 std::thread::sleep(Duration::from_millis(33));
                 let state = app.state::<AppState>();
@@ -434,6 +437,17 @@ fn spawn_ticker(app: AppHandle) {
                 let active = matches!(st, EngineState::Recording | EngineState::Paused);
                 if active {
                     let tick = Tick { meters: state.recorder.meters(), status: state.recorder.status() };
+                    let m = &tick.meters;
+                    if !was_active || st == EngineState::Paused || m.mic_peak > SILENCE || m.sys_peak > SILENCE {
+                        last_sound = Instant::now();
+                    }
+                    let limit = state.settings().auto_stop_silence_minutes;
+                    if limit > 0 && last_sound.elapsed() >= Duration::from_secs(limit as u64 * 60) {
+                        info!(minutes = limit, "stopping after silence");
+                        last_sound = Instant::now();
+                        let _ = app.emit("auto-stopped", limit);
+                        toggle_recording(&app);
+                    }
                     if last_tray.elapsed() >= Duration::from_millis(500) {
                         last_tray = Instant::now();
                         tray::update(&app, &st, tick.status.as_ref().map(|s| s.elapsed));

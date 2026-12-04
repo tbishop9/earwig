@@ -128,6 +128,19 @@
         {/each}
       </select>
     </label>
+    <label class="row">
+      <span>Auto-stop</span>
+      <select
+        class="field flex-1"
+        value={String(s.autoStopSilenceMinutes)}
+        onchange={(e) => app.saveSettings({ autoStopSilenceMinutes: Number((e.target as HTMLSelectElement).value) })}
+      >
+        <option value="0">Never</option>
+        {#each [2, 5, 10, 30, 60] as m}
+          <option value={String(m)}>After {m} minutes of silence</option>
+        {/each}
+      </select>
+    </label>
     <label class="toggle">
       <input type="checkbox" checked={s.backup} onchange={(e) => app.saveSettings({ backup: (e.target as HTMLInputElement).checked })} />
       <span>

@@ -28,6 +28,8 @@ pub struct Settings {
     pub global_hotkey_enabled: bool,
     pub global_hotkey: String,
     pub close_to_tray: bool,
+    /// Stop automatically after this many minutes of silence (0 = never).
+    pub auto_stop_silence_minutes: u32,
     /// "system" | "dark" | "light"
     pub theme: String,
     pub auto_update: bool,
@@ -61,6 +63,7 @@ impl Default for Settings {
             global_hotkey_enabled: true,
             global_hotkey: "CommandOrControl+Alt+R".into(),
             close_to_tray: false,
+            auto_stop_silence_minutes: 0,
             theme: "system".into(),
             auto_update: true,
             window: None,
@@ -74,6 +77,7 @@ impl Settings {
         self.mic_gain = finite_or(self.mic_gain, 1.0).clamp(0.0, 4.0);
         self.sys_gain = finite_or(self.sys_gain, 1.0).clamp(0.0, 4.0);
         self.vbr_quality = finite_or(self.vbr_quality, 2.0).clamp(0.0, 9.0);
+        self.auto_stop_silence_minutes = self.auto_stop_silence_minutes.min(24 * 60);
         if self.output_dir.as_os_str().is_empty() {
             self.output_dir = default_output.to_path_buf();
         }
