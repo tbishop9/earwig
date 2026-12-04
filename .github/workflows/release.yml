@@ -79,10 +79,11 @@ jobs:
           updaterJsonPreferNsis: true
           args: --bundles nsis
 
-      - name: Attach headless CLI
+      - name: Attach portable exe and headless CLI
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cargo build --release -p earwig-cli
-          gh release upload "${{ steps.version.outputs.tag }}" target/release/earwig-cli.exe --clobber
+          Copy-Item target/release/earwig.exe target/release/Earwig-portable.exe
+          gh release upload "${{ steps.version.outputs.tag }}" target/release/Earwig-portable.exe target/release/earwig-cli.exe --clobber

@@ -65,6 +65,6 @@ cargo run --release -p earwig-cli -- devices
 
 ## Releases
 
-Every push to `main` (except docs-only changes) bumps the minor version (`v1.N`) and builds the NSIS installer. It signs the updater artifacts with `TAURI_SIGNING_PRIVATE_KEY` and publishes a GitHub release with `latest.json`. The app checks `releases/latest/download/latest.json` on launch.
+Every push to `main` (except docs-only changes) bumps the minor version (`v1.N`) and builds the NSIS installer, plus a standalone `Earwig-portable.exe` (no install; no auto-update). It signs the updater artifacts with `TAURI_SIGNING_PRIVATE_KEY` and publishes a GitHub release with `latest.json`. The app checks `releases/latest/download/latest.json` on launch.
 
 **Note:** auto-update needs the release assets to be publicly downloadable. While this repo is private, update checks fail quietly. To fix this, make the repo public or publish releases to a public repo.
