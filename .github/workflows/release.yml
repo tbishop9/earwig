@@ -51,17 +51,15 @@ jobs:
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
 
       - run: npm ci
-      - run: npm run check
       - run: npm test
-      - run: npm run build
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      # Engine tests cover sync, drift, gaps and recovery; full clippy/tests run in CI.
+      - run: cargo test --release -p earwig-engine
 
       - name: Build, sign and publish
         uses: tauri-apps/tauri-action@v0
