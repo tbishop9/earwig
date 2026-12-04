@@ -1,0 +1,11 @@
+node_modules/
+dist/
+target/
+src-tauri/gen/schemas/
+*.log
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+/out/
+*.mp3
+*.wav
