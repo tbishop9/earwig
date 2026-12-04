@@ -1,0 +1,16 @@
+[package]
+name = "earwig-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+crossbeam-channel.workspace = true
+rtrb.workspace = true
+rubato.workspace = true
+mp3lame-sys.workspace = true
+chrono.workspace = true

@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = ["crates/earwig-engine", "crates/earwig-wasapi", "crates/earwig-cli"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+earwig-engine = { path = "crates/earwig-engine" }
+earwig-wasapi = { path = "crates/earwig-wasapi" }
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2"
+crossbeam-channel = "0.5"
+rtrb = "0.3"
+rubato = "0.16"
+mp3lame-sys = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 2

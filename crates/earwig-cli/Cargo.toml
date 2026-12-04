@@ -1,0 +1,15 @@
+[package]
+name = "earwig-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "earwig-cli"
+path = "src/main.rs"
+
+[dependencies]
+earwig-engine.workspace = true
+earwig-wasapi.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
