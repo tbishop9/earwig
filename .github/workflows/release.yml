@@ -61,18 +61,25 @@ jobs:
       # Engine tests cover sync, drift, gaps and recovery; full clippy/tests run in CI.
       - run: cargo test --release -p earwig-engine
 
-      - name: Build, sign and publish
+      - name: Create draft release
+        id: draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          gh release create $tag --draft --target "${{ github.sha }}" --title "Earwig $tag" --generate-notes
+          $id = gh release view $tag --json databaseId --jq .databaseId
+          "id=$id" >> $env:GITHUB_OUTPUT
+
+      - name: Build, sign and upload
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: ${{ steps.version.outputs.tag }}
-          releaseName: Earwig ${{ steps.version.outputs.tag }}
-          releaseBody: Automated release of ${{ github.sha }}.
-          releaseDraft: false
-          prerelease: false
+          releaseId: ${{ steps.draft.outputs.id }}
           includeUpdaterJson: true
           updaterJsonPreferNsis: true
           args: --bundles nsis
@@ -85,3 +92,16 @@ jobs:
           cargo build --release -p earwig-cli
           Copy-Item target/release/earwig.exe target/release/Earwig-portable.exe
           gh release upload "${{ steps.version.outputs.tag }}" target/release/Earwig-portable.exe target/release/earwig-cli.exe --clobber
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "${{ steps.version.outputs.tag }}" --draft=false --latest
+
+      - name: Discard draft on failure
+        if: failure() && steps.draft.outcome == 'success'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release delete "${{ steps.version.outputs.tag }}" --yes
