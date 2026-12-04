@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2d2019"/>
+      <stop offset="1" stop-color="#120d0a"/>
+    </linearGradient>
+    <linearGradient id="shell" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#f39a55"/>
+      <stop offset="1" stop-color="#a8431b"/>
+    </linearGradient>
+    <radialGradient id="dot" cx="0.4" cy="0.35" r="0.7">
+      <stop offset="0" stop-color="#ff7a66"/>
+      <stop offset="1" stop-color="#e5281c"/>
+    </radialGradient>
+  </defs>
+  <rect x="40" y="40" width="944" height="944" rx="216" fill="url(#bg)"/>
+  <g stroke="#e67f3e" stroke-linecap="round" fill="none">
+    <path d="M482 232 C 446 158, 380 118, 300 112" stroke-width="20"/>
+    <path d="M542 232 C 578 158, 644 118, 724 112" stroke-width="20"/>
+    <path d="M446 372 L 352 330" stroke-width="18"/>
+    <path d="M578 372 L 672 330" stroke-width="18"/>
+    <path d="M436 452 L 334 470" stroke-width="18"/>
+    <path d="M588 452 L 690 470" stroke-width="18"/>
+    <path d="M440 540 L 352 600" stroke-width="18"/>
+    <path d="M584 540 L 672 600" stroke-width="18"/>
+  </g>
+  <g fill="url(#shell)">
+    <ellipse cx="512" cy="262" rx="60" ry="52"/>
+    <rect x="446" y="316" width="132" height="80" rx="34"/>
+    <rect x="428" y="404" width="168" height="132" rx="46"/>
+    <rect x="436" y="544" width="152" height="52" rx="26"/>
+    <rect x="446" y="602" width="132" height="50" rx="25"/>
+    <rect x="458" y="658" width="108" height="48" rx="24"/>
+  </g>
+  <path d="M512 404 L 512 536" stroke="#7a2e12" stroke-width="8" opacity="0.6"/>
+  <g stroke="url(#shell)" stroke-linecap="round" fill="none" stroke-width="34">
+    <path d="M482 704 C 380 750, 368 890, 470 904"/>
+    <path d="M542 704 C 644 750, 656 890, 554 904"/>
+  </g>
+  <circle cx="512" cy="822" r="44" fill="url(#dot)"/>
+</svg>

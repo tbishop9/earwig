@@ -108,7 +108,7 @@ impl BackupReader {
             got += n;
         }
         let whole = got - got % (self.channels as usize * 2);
-        out.extend(bytes[..whole].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0));
+        out.extend(bytes[..whole].as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b) as f32 / 32768.0));
         Ok(())
     }
 }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/earwig-engine", "crates/earwig-wasapi", "crates/earwig-cli"]
+members = ["crates/earwig-engine", "crates/earwig-wasapi", "crates/earwig-cli", "src-tauri"]
 
 [workspace.package]
 version = "1.0.0"

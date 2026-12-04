@@ -28,7 +28,7 @@ use crate::{BLOCK_FRAMES, OUTPUT_RATE, TICKS_PER_SEC};
 /// How far behind real time the mixer renders, so late packets still land.
 const LATENCY: i64 = TICKS_PER_SEC * 15 / 100; // 150 ms
 const BLOCK_TICKS: i64 = TICKS_PER_SEC / 100;
-const CHECKPOINT: Duration = Duration::from_secs(2);
+const CHECKPOINT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -209,13 +209,14 @@ impl Session {
         let mut mic_feed = None;
         let mut sys_feed = None;
         if let Some(id) = &mic_id {
-            let (live, feed) = open_source(&*backend, DeviceKind::Capture, id).context("Couldn't open the microphone")?;
+            let (live, feed) = open_source(&*backend, DeviceKind::Capture, id)
+                .context("Couldn't open the microphone. Pick another one in Setup, or turn it off")?;
             lives.mic = Some(live);
             mic_feed = Some(feed);
         }
         if let Some(id) = &sys_id {
-            let (live, feed) =
-                open_source(&*backend, DeviceKind::Render, id).context("Couldn't capture the playback device")?;
+            let (live, feed) = open_source(&*backend, DeviceKind::Render, id)
+                .context("Couldn't capture system audio. Pick another playback device in Setup, or turn it off")?;
             lives.sys = Some(live);
             sys_feed = Some(feed);
         }

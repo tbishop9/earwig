@@ -272,15 +272,14 @@ impl MixerCore {
         let gs = self.control.sys_gain();
 
         let mic = self.mic.render(tb);
-        for i in 0..BLOCK_FRAMES {
-            self.mic_mono[i] = 0.5 * (mic[0][i] + mic[1][i]) * gm;
+        for ((m, l), r) in self.mic_mono.iter_mut().zip(&mic[0]).zip(&mic[1]) {
+            *m = 0.5 * (l + r) * gm;
         }
         let sys = self.sys.render(tb);
         out.clear();
         out.reserve(BLOCK_FRAMES * 2);
-        for i in 0..BLOCK_FRAMES {
-            let m = self.mic_mono[i];
-            let (sl, sr) = (sys[0][i] * gs, sys[1][i] * gs);
+        for (i, ((&m, &l), &r)) in self.mic_mono.iter().zip(&sys[0]).zip(&sys[1]).enumerate() {
+            let (sl, sr) = (l * gs, r * gs);
             self.sys_meter[2 * i] = sl;
             self.sys_meter[2 * i + 1] = sr;
             let (l, r) = match self.mode {

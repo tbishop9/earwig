@@ -3,7 +3,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use tracing::{debug, warn};
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
@@ -294,10 +294,7 @@ impl Capture {
                 let _ = opened.client.Stop();
             }
         })?;
-        let format = fmt_rx
-            .recv()
-            .map_err(|_| anyhow!("capture thread exited"))?
-            .with_context(|| format!("opening {}", if kind == DeviceKind::Capture { "microphone" } else { "loopback" }))?;
+        let format = fmt_rx.recv().map_err(|_| anyhow!("capture thread exited"))??;
         Ok(Capture { format, start_tx, started_rx, stop, thread: Some(thread) })
     }
 }
