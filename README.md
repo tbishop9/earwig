@@ -18,6 +18,14 @@ A ground-up rewrite of Recorda: instead of writing two WAVs and lining them up a
 
 Settings and logs live in `%LOCALAPPDATA%\Earwig` (`settings.json`, `logs\`, and `sessions\` for in-flight crash backups). On first run, Earwig imports Recorda's output folder, devices and gains.
 
+### Transcription
+
+Add your OpenRouter API key under **Setup → Transcription**. Earwig stores the key in Windows Credential Manager. You can change the model, language, default recording context, and speaker detection there.
+
+Select **Transcribe…** on a saved recording, then add any names or terms you expect to hear. The default model, MAI-Transcribe 2.5, uses comma-separated or line-separated terms as spelling hints. Earwig sends free-text context as a prompt for other models that support prompting.
+
+Play the detected speaker samples and save the names to label the turns. Speaker labels are local to each audio part, so you can assign the same name in multiple parts. Earwig saves `recording.transcript.md` next to `recording.mp3` and keeps `recording.mp3.transcript.json` for context, names, and retry progress.
+
 ## How it works
 
 ```

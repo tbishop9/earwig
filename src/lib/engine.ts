@@ -1,5 +1,5 @@
 // Typed wrappers over Tauri invoke()/listen(). The UI never talks to Tauri directly.
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type DeviceKind = "capture" | "render";
@@ -67,7 +67,37 @@ export interface Settings {
   autoStopSilenceMinutes: number;
   theme: "system" | "dark" | "light";
   autoUpdate: boolean;
+  transcription: TranscriptionSettings;
   window: unknown;
+}
+
+export interface TranscriptionSettings {
+  model: string;
+  language: string;
+  defaultContext: string;
+  speakerLabels: boolean;
+}
+
+export interface SpeakerSample {
+  id: string;
+  part: number;
+  label: string;
+  name: string;
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface Transcript {
+  context: string;
+  text: string | null;
+  model: string | null;
+  cost: number | null;
+  savedChunks: number;
+  pending: boolean;
+  speakerLabels: boolean;
+  speakers: SpeakerSample[];
+  markdownPath: string | null;
 }
 
 export interface Take {
@@ -76,6 +106,7 @@ export interface Take {
   size: number;
   modified: number;
   duration: number | null;
+  hasTranscript: boolean;
 }
 
 export interface TakeInfo {
@@ -115,6 +146,10 @@ export const engine = {
   devices: () => invoke<DeviceInfo[]>("get_devices"),
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
+  saveTranscriptionSettings: (transcription: TranscriptionSettings) =>
+    invoke<TranscriptionSettings>("save_transcription_settings", { transcription }),
+  hasOpenRouterKey: () => invoke<boolean>("has_openrouter_key"),
+  setOpenRouterKey: (key: string) => invoke<void>("set_openrouter_key", { key }),
   openOutputFolder: () => invoke<void>("open_output_folder"),
   openLogFolder: () => invoke<void>("open_log_folder"),
   takes: () => invoke<Take[]>("list_takes"),
@@ -122,6 +157,13 @@ export const engine = {
   openTake: (path: string) => invoke<void>("open_take", { path }),
   deleteTake: (path: string) => invoke<void>("delete_take", { path }),
   renameTake: (path: string, name: string) => invoke<string>("rename_take", { path, name }),
+  getTranscript: (path: string) => invoke<Transcript>("get_transcript", { path }),
+  transcribeTake: (path: string, context: string, onProgress: (savedChunks: number) => void) => {
+    const progress = new Channel<number>(onProgress);
+    return invoke<Transcript>("transcribe_take", { path, context, progress });
+  },
+  saveSpeakerNames: (path: string, names: Record<string, string>) =>
+    invoke<Transcript>("save_speaker_names", { path, names }),
   orphans: () => invoke<Orphan[]>("list_orphans"),
   recoverOrphan: (dir: string) => invoke<string>("recover_orphan", { dir }),
   discardOrphan: (dir: string) => invoke<void>("discard_orphan", { dir }),

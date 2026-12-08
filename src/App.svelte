@@ -11,6 +11,7 @@
   import Diagnostics from "./lib/components/Diagnostics.svelte";
   import Banners from "./lib/components/Banners.svelte";
   import Toasts from "./lib/components/Toasts.svelte";
+  import TranscriptDialog from "./lib/components/TranscriptDialog.svelte";
 
   let ready = $state(false);
 
@@ -193,3 +194,4 @@
 </div>
 
 <Toasts />
+<TranscriptDialog />

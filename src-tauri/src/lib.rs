@@ -2,8 +2,10 @@
 //! All audio work lives in `earwig-engine`; this layer only wires it to the UI.
 
 mod logging;
+mod openrouter_key;
 mod settings;
 mod takes;
+mod transcription;
 mod tray;
 
 use std::path::{Path, PathBuf};
@@ -32,6 +34,7 @@ pub struct Paths {
 pub struct AppState {
     recorder: Arc<Recorder>,
     settings: Mutex<Settings>,
+    transcription_job: Mutex<Option<PathBuf>>,
     paths: Paths,
     _device_watch: Mutex<Option<Box<dyn Send>>>,
     quitting: std::sync::atomic::AtomicBool,
@@ -206,13 +209,44 @@ fn save_settings(app: AppHandle, state: tauri::State<AppState>, settings: Settin
     let old = state.settings();
     let new = state.update_settings(|s| {
         let window = s.window;
+        let transcription = s.transcription.clone();
         *s = settings;
         s.window = window;
+        s.transcription = transcription;
     });
     if old.global_hotkey != new.global_hotkey || old.global_hotkey_enabled != new.global_hotkey_enabled {
         register_hotkey(&app, &new);
     }
     new
+}
+
+#[tauri::command]
+fn save_transcription_settings(
+    state: tauri::State<AppState>,
+    transcription: settings::TranscriptionSettings,
+) -> CmdResult<settings::TranscriptionSettings> {
+    let mut current = state.settings.lock().unwrap();
+    let mut next = current.clone();
+    next.transcription = transcription;
+    let next = next.sanitize(&state.paths.default_output);
+    let language = &next.transcription.language;
+    if !language.is_empty() && (language.len() != 2 || !language.bytes().all(|c| c.is_ascii_lowercase())) {
+        return Err("Enter a two-letter language code, or leave it blank to detect the language".into());
+    }
+    settings::save(&state.paths.settings_file, &next).map_err(err)?;
+    let result = next.transcription.clone();
+    *current = next;
+    Ok(result)
+}
+
+#[tauri::command]
+fn has_openrouter_key() -> CmdResult<bool> {
+    openrouter_key::read().map(|key| key.is_some()).map_err(err)
+}
+
+#[tauri::command]
+fn set_openrouter_key(key: String) -> CmdResult<()> {
+    openrouter_key::set(&key).map_err(err)
 }
 
 fn register_hotkey(app: &AppHandle, s: &Settings) {
@@ -276,17 +310,90 @@ fn open_take(app: AppHandle, state: tauri::State<AppState>, path: PathBuf) -> Cm
 
 #[tauri::command]
 fn delete_take(state: tauri::State<AppState>, path: PathBuf) -> CmdResult<()> {
-    let p = in_output_dir(&state, &path)?;
-    if state.recorder.status().is_some_and(|s| dunce(&s.output_path) == p) {
-        return Err("That take is still recording".into());
-    }
+    let job = state.transcription_job.lock().unwrap();
+    let p = finished_take(&state, &path)?;
+    check_transcription_job(job.as_deref(), &p)?;
     takes::delete(&p).map_err(err)
 }
 
 #[tauri::command]
 fn rename_take(state: tauri::State<AppState>, path: PathBuf, name: String) -> CmdResult<PathBuf> {
-    let p = in_output_dir(&state, &path)?;
+    let job = state.transcription_job.lock().unwrap();
+    let p = finished_take(&state, &path)?;
+    check_transcription_job(job.as_deref(), &p)?;
     takes::rename(&p, &name).map_err(err)
+}
+
+fn finished_take(state: &AppState, path: &Path) -> CmdResult<PathBuf> {
+    let path = in_output_dir(state, path)?;
+    if state.recorder.status().is_some_and(|s| dunce(&s.output_path) == path) {
+        return Err("That take is still recording".into());
+    }
+    if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp3")) || !path.is_file() {
+        return Err("Choose a saved MP3 recording".into());
+    }
+    Ok(path)
+}
+
+fn check_transcription_job(job: Option<&Path>, path: &Path) -> CmdResult<()> {
+    if job == Some(path) {
+        return Err("Wait for this recording's transcription to finish".into());
+    }
+    Ok(())
+}
+
+struct TranscriptionJob<'a>(&'a Mutex<Option<PathBuf>>);
+
+impl Drop for TranscriptionJob<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap() = None;
+    }
+}
+
+#[tauri::command]
+fn get_transcript(state: tauri::State<AppState>, path: PathBuf) -> CmdResult<transcription::Transcript> {
+    let path = finished_take(&state, &path)?;
+    transcription::read(&path, &state.settings().transcription).map_err(err)
+}
+
+#[tauri::command]
+fn save_speaker_names(
+    state: tauri::State<AppState>,
+    path: PathBuf,
+    names: std::collections::BTreeMap<String, String>,
+) -> CmdResult<transcription::Transcript> {
+    let job = state.transcription_job.lock().unwrap();
+    let path = finished_take(&state, &path)?;
+    check_transcription_job(job.as_deref(), &path)?;
+    transcription::save_speaker_names(&path, &state.settings().transcription, names).map_err(err)
+}
+
+#[tauri::command]
+async fn transcribe_take(
+    app: AppHandle,
+    path: PathBuf,
+    context: String,
+    progress: tauri::ipc::Channel<usize>,
+) -> CmdResult<transcription::Transcript> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let path = {
+            let mut job = state.transcription_job.lock().unwrap();
+            if job.is_some() {
+                return Err("A recording is already being transcribed".into());
+            }
+            let path = finished_take(&state, &path)?;
+            *job = Some(path.clone());
+            path
+        };
+        let _job = TranscriptionJob(&state.transcription_job);
+        let settings = state.settings().transcription;
+        let key = openrouter_key::read().map_err(err)?
+            .ok_or_else(|| "Add an OpenRouter API key in Setup before transcribing".to_string())?;
+        transcription::run(&path, &settings, context, &key, |count| {
+            let _ = progress.send(count);
+        }).map_err(err)
+    }).await.map_err(err)?
 }
 
 // ------------------------------------------------------------------ recovery
@@ -509,6 +616,7 @@ pub fn run() {
             app.manage(AppState {
                 recorder,
                 settings: Mutex::new(settings),
+                transcription_job: Mutex::new(None),
                 paths,
                 _device_watch: Mutex::new(watch),
                 quitting: false.into(),
@@ -548,6 +656,9 @@ pub fn run() {
             get_devices,
             get_settings,
             save_settings,
+            save_transcription_settings,
+            has_openrouter_key,
+            set_openrouter_key,
             open_output_folder,
             open_log_folder,
             list_takes,
@@ -555,6 +666,9 @@ pub fn run() {
             open_take,
             delete_take,
             rename_take,
+            get_transcript,
+            save_speaker_names,
+            transcribe_take,
             list_orphans,
             recover_orphan,
             discard_orphan,

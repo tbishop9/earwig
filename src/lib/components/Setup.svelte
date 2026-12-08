@@ -3,6 +3,7 @@
   import { engine, type DeviceKind, type Settings } from "../engine";
   import { accelerator, prettyAccelerator } from "../format";
   import { app } from "../stores.svelte";
+  import TranscriptionSetup from "./TranscriptionSetup.svelte";
 
   const s = $derived(app.settings!);
   const locked = $derived(app.isRecording || app.isBusy);
@@ -148,6 +149,11 @@
         <small>Keeps a lossless copy while recording so a crash or power cut loses seconds, not the take.</small>
       </span>
     </label>
+  </fieldset>
+
+  <fieldset id="transcription-settings" class="group-set">
+    <legend>Transcription</legend>
+    <TranscriptionSetup />
   </fieldset>
 
   <fieldset class="group-set">

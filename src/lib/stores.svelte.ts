@@ -41,6 +41,8 @@ class AppStore {
   settings = $state<Settings | null>(null);
   devices = $state<DeviceInfo[]>([]);
   takes = $state<Take[]>([]);
+  transcriptTake = $state<Take | null>(null);
+  transcribingPath = $state<string | null>(null);
   orphans = $state<Orphan[]>([]);
   logs = $state<LogLine[]>([]);
   toasts = $state<Toast[]>([]);

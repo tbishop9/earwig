@@ -33,7 +33,28 @@ pub struct Settings {
     /// "system" | "dark" | "light"
     pub theme: String,
     pub auto_update: bool,
+    pub transcription: TranscriptionSettings,
     pub window: Option<WindowBounds>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TranscriptionSettings {
+    pub model: String,
+    pub language: String,
+    pub default_context: String,
+    pub speaker_labels: bool,
+}
+
+impl Default for TranscriptionSettings {
+    fn default() -> Self {
+        Self {
+            model: "microsoft/mai-transcribe-2.5".into(),
+            language: String::new(),
+            default_context: String::new(),
+            speaker_labels: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -66,6 +87,7 @@ impl Default for Settings {
             auto_stop_silence_minutes: 0,
             theme: "system".into(),
             auto_update: true,
+            transcription: TranscriptionSettings::default(),
             window: None,
         }
     }
@@ -86,6 +108,11 @@ impl Settings {
         }
         self.mic_id = self.mic_id.filter(|s| !s.is_empty());
         self.system_id = self.system_id.filter(|s| !s.is_empty());
+        self.transcription.model = self.transcription.model.trim().into();
+        if self.transcription.model.is_empty() {
+            self.transcription.model = TranscriptionSettings::default().model;
+        }
+        self.transcription.language = self.transcription.language.trim().to_ascii_lowercase();
         self
     }
 }

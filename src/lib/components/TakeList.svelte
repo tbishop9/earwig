@@ -48,7 +48,7 @@
   }
 
   async function remove(t: Take) {
-    const ok = await ask(`Move “${t.name}” to the Recycle Bin?`, { title: "Delete recording", kind: "warning", okLabel: "Delete" });
+    const ok = await ask(`Move “${t.name}” and any saved transcript to the Recycle Bin?`, { title: "Delete recording", kind: "warning", okLabel: "Delete" });
     if (!ok) return;
     try {
       if (playing === t.path) {
@@ -134,7 +134,15 @@
           </p>
         </div>
         <div class="flex shrink-0 gap-0.5 opacity-60 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-          <button class="iconbtn" title="Rename" aria-label="Rename" onclick={() => startRename(t)}>
+          <button
+            class="iconbtn {t.hasTranscript || app.transcribingPath === t.path ? '!text-copper' : ''}"
+            title={app.transcribingPath === t.path ? "Transcribing…" : t.hasTranscript ? "View transcript" : "Transcribe…"}
+            aria-label={app.transcribingPath === t.path ? "Transcribing…" : t.hasTranscript ? "View transcript" : "Transcribe…"}
+            onclick={() => { audio?.pause(); playing = null; app.transcriptTake = t; }}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h6" /></svg>
+          </button>
+          <button class="iconbtn disabled:opacity-40" title="Rename" aria-label="Rename" disabled={app.transcribingPath === t.path} onclick={() => startRename(t)}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4" /></svg>
           </button>
           <button class="iconbtn" title="Show in Explorer" aria-label="Show in Explorer" onclick={() => engine.revealTake(t.path)}>
@@ -143,7 +151,7 @@
           <button class="iconbtn" title="Copy path" aria-label="Copy path" onclick={() => copyPath(t)}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></svg>
           </button>
-          <button class="iconbtn hover:!text-rec" title="Delete" aria-label="Delete" onclick={() => remove(t)}>
+          <button class="iconbtn hover:!text-rec disabled:opacity-40" title="Delete" aria-label="Delete" disabled={app.transcribingPath === t.path} onclick={() => remove(t)}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" /></svg>
           </button>
         </div>

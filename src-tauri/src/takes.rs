@@ -7,6 +7,8 @@ use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 
+use crate::transcription::{markdown_path, sidecar_path};
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Take {
@@ -16,6 +18,7 @@ pub struct Take {
     /// Milliseconds since the Unix epoch.
     pub modified: u64,
     pub duration: Option<f64>,
+    pub has_transcript: bool,
 }
 
 pub fn list(dir: &Path, limit: usize) -> Vec<Take> {
@@ -38,6 +41,7 @@ pub fn list(dir: &Path, limit: usize) -> Vec<Take> {
                 size: md.len(),
                 modified,
                 duration: None,
+                has_transcript: sidecar_path(&path).is_file() && markdown_path(&path).is_file(),
                 path,
             })
         })
@@ -126,10 +130,36 @@ pub fn rename(path: &Path, new_name: &str) -> anyhow::Result<PathBuf> {
     if target.exists() {
         anyhow::bail!("A file called \"{name}\" already exists");
     }
-    fs::rename(path, &target)?;
+    let mut moves = vec![(path.to_path_buf(), target.clone())];
+    if sidecar_path(path).is_file() {
+        moves.push((sidecar_path(path), sidecar_path(&target)));
+        if markdown_path(path).is_file() {
+            moves.push((markdown_path(path), markdown_path(&target)));
+        }
+    }
+    if sidecar_path(&target).exists() || markdown_path(&target).exists() {
+        anyhow::bail!("A transcript file already uses the name \"{name}\"");
+    }
+    for (index, (from, to)) in moves.iter().enumerate() {
+        if let Err(error) = fs::rename(from, to) {
+            for (from, to) in moves[..index].iter().rev() {
+                if let Err(rollback) = fs::rename(to, from) {
+                    anyhow::bail!("Couldn't rename the recording and restore its files: {error}; {rollback}");
+                }
+            }
+            return Err(error.into());
+        }
+    }
     Ok(target)
 }
 
 pub fn delete(path: &Path) -> anyhow::Result<()> {
-    trash::delete(path).map_err(|e| anyhow::anyhow!("Couldn't move to Recycle Bin: {e}"))
+    let mut files = vec![path.to_path_buf()];
+    if sidecar_path(path).is_file() {
+        files.push(sidecar_path(path));
+        if markdown_path(path).is_file() {
+            files.push(markdown_path(path));
+        }
+    }
+    trash::delete_all(files).map_err(|e| anyhow::anyhow!("Couldn't move to Recycle Bin: {e}"))
 }
