@@ -79,26 +79,26 @@
 <audio bind:this={audio} onended={() => (playing = null)} class="hidden"></audio>
 
 <div class="flex items-center justify-between px-1 pb-2">
-  <p class="text-[11px] text-muted">{app.takes.length} recording{app.takes.length === 1 ? "" : "s"} in folder</p>
+  <p class="text-[13px] text-muted">{app.takes.length} recording{app.takes.length === 1 ? "" : "s"} in folder</p>
   <div class="flex gap-1">
-    <button class="rounded-md px-2 py-1 text-[11px] text-muted hover:bg-raised hover:text-ink" onclick={() => app.loadTakes()}>Reload</button>
-    <button class="rounded-md px-2 py-1 text-[11px] text-muted hover:bg-raised hover:text-ink" onclick={() => engine.openOutputFolder()}>Open folder</button>
+    <button class="rounded-md px-2 py-1 text-[13px] text-muted hover:bg-raised hover:text-ink" onclick={() => app.loadTakes()}>Reload</button>
+    <button class="rounded-md px-2 py-1 text-[13px] text-muted hover:bg-raised hover:text-ink" onclick={() => engine.openOutputFolder()}>Open folder</button>
   </div>
 </div>
 
 {#if takes.length === 0}
-  <div class="grid place-items-center gap-2 py-10 text-center">
+  <div class="grid place-items-center gap-2 py-6 text-center">
     <svg viewBox="0 0 24 24" class="size-8 text-faint" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
       ><path d="M9 18V6l10-2v12" /><circle cx="6" cy="18" r="3" /><circle cx="16" cy="16" r="3" /></svg
     >
-    <p class="text-[13px] text-muted">No recordings yet.</p>
-    <p class="text-[11px] text-faint">Press the red button or Ctrl+R.</p>
+    <p class="text-sm text-muted">No recordings yet.</p>
+    <p class="text-[13px] text-muted">Press the red button or Ctrl+R.</p>
   </div>
 {:else}
   <ul class="flex flex-col gap-1">
     {#each takes as t (t.path)}
       <li
-        class="group flex items-center gap-2 rounded-xl border px-2 py-1.5 transition-colors {app.lastSaved === t.path
+        class="group flex items-center gap-2 rounded-xl border px-2 py-1 transition-colors {app.lastSaved === t.path
           ? 'border-copper/50 bg-copper/8'
           : 'border-transparent hover:border-line hover:bg-surface'}"
       >
@@ -116,7 +116,7 @@
         <div class="min-w-0 flex-1">
           {#if renaming === t.path}
             <input
-              class="field w-full py-0.5 text-[12px]"
+              class="field w-full py-0.5"
               bind:value={draft}
               use:focus
               onkeydown={(e) => {
@@ -126,11 +126,11 @@
               onblur={() => commitRename(t)}
             />
           {:else}
-            <button class="block max-w-full truncate text-left text-[12.5px] font-medium" title="Double-click to rename" ondblclick={() => startRename(t)}
+            <button class="block max-w-full truncate text-left text-sm font-medium" title="Double-click to rename" ondblclick={() => startRename(t)}
               >{t.name.replace(/\.mp3$/i, "")}</button
             >
           {/if}
-          <p class="font-mono text-[10px] text-muted">
+          <p class="font-mono text-xs text-muted">
             {formatWhen(t.modified)} · {formatDuration(t.duration)} · {formatBytes(t.size)}
           </p>
           {#if app.transcribingPath === t.path}

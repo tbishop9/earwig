@@ -199,28 +199,28 @@
 >
   {#if take}
     <div class="flex max-h-[90vh] flex-col">
-      <header class="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
+      <header class="flex items-start justify-between gap-3 border-b border-line px-3 py-2">
         <div class="min-w-0">
           <h2 id="transcript-title" class="text-base font-bold">Recording transcript</h2>
-          <p class="truncate text-[12px] text-muted" title={take.name}>{take.name}</p>
+          <p class="truncate text-sm text-muted" title={take.name}>{take.name}</p>
         </div>
         <button class="btn shrink-0" onclick={close}>{working ? "Run in background" : "Close"}</button>
       </header>
 
-      <div class="flex min-h-0 flex-col gap-4 overflow-y-auto px-4 py-3">
+      <div class="flex min-h-0 flex-col gap-3 overflow-y-auto px-3 py-2">
         {#if working}
           <div class="flex flex-col gap-2 rounded-lg border border-line bg-bg p-3">
             <TranscriptionProgress status={app.transcriptionProgress} duration={take.duration} />
-            <p class="text-[11px] text-muted">You can close this dialog. Keep Earwig running and follow progress in Recordings.</p>
+            <p class="text-[13px] text-muted">You can close this dialog. Keep Earwig running and follow progress in Recordings.</p>
           </div>
         {/if}
         {#if loading}
-          <p class="text-[12px] text-muted" role="status">Loading transcript…</p>
+          <p class="text-sm text-muted" role="status">Loading transcript…</p>
         {/if}
-        {#if error}<p class="selectable rounded-lg bg-rec/10 px-3 py-2 text-[12px] text-rec" role="alert">{error}</p>{/if}
+        {#if error}<p class="selectable rounded-lg bg-rec/10 px-3 py-2 text-sm text-rec" role="alert">{error}</p>{/if}
         {#if data}
           <form class="flex flex-col gap-2" onsubmit={transcribe}>
-            <label class="flex flex-col gap-1 text-[12px] font-semibold">
+            <label class="flex flex-col gap-1 text-sm font-semibold">
               Recording context
               <textarea
                 class="field w-full resize-y font-normal"
@@ -231,28 +231,28 @@
                 bind:value={context}
               ></textarea>
             </label>
-            <p class="text-[11px] text-muted">
+            <p class="text-[13px] text-muted">
               {vocabularyHints ? "Enter names and terms separated by commas or new lines. Assign names to detected speakers after transcription." : "Add speaker names, project terms, and other context for the model."}
             </p>
             {#if !working && hasKey === false}
               <div class="flex items-center justify-between gap-2">
-                <p class="text-[11px] text-muted">Add an OpenRouter API key to transcribe.</p>
+                <p class="text-[13px] text-muted">Add an OpenRouter API key to transcribe.</p>
                 <button class="btn shrink-0" type="button" onclick={openSetup}>Open Setup</button>
               </div>
             {:else if !working}
               <div class="flex items-center justify-between gap-2">
-                <p class="text-[11px] text-muted">Sends this recording to OpenRouter.</p>
+                <p class="text-[13px] text-muted">Sends this recording to OpenRouter.</p>
                 <button class="btn shrink-0 !border-copper disabled:opacity-50" type="submit" disabled={!hasKey || app.transcribingPath !== null || saving}>
                   {data.pending ? "Retry transcription" : data.text !== null ? "Transcribe again" : "Transcribe"}
                 </button>
               </div>
-              {#if data.savedChunks > 0}<p class="text-[11px] text-muted">{data.savedChunks} saved audio parts. Retry with the same settings and context to resume.</p>{/if}
+              {#if data.savedChunks > 0}<p class="text-[13px] text-muted">{data.savedChunks} saved audio parts. Retry with the same settings and context to resume.</p>{/if}
             {/if}
           </form>
 
           {#if data.speakers.length}
             <section class="flex flex-col gap-2 border-t border-line pt-3" aria-labelledby="speaker-title">
-              <h3 id="speaker-title" class="text-[13px] font-bold">Speaker names</h3>
+              <h3 id="speaker-title" class="text-sm font-bold">Speaker names</h3>
               <audio
                 bind:this={player}
                 src={convertFileSrc(take.path)}
@@ -262,10 +262,10 @@
                 class="hidden"
               ></audio>
               {#if multipleParts}
-                <p class="text-[11px] text-muted">Enter each name once and apply it to matching speaker labels. Labels can switch between parts. Listen and correct assignments below.</p>
+                <p class="text-[13px] text-muted">Enter each name once and apply it to matching speaker labels. Labels can switch between parts. Listen and correct assignments below.</p>
                 {#each byLabel as speaker (speaker.label)}
                   <div class="flex items-end gap-2">
-                    <label class="flex min-w-0 flex-1 flex-col gap-1 text-[11px] text-muted">
+                    <label class="flex min-w-0 flex-1 flex-col gap-1 text-[13px] text-muted">
                       {speaker.label}
                       <input class="field w-full" bind:value={labelNames[speaker.label]} maxlength="80" placeholder="Enter name" disabled={working || saving} />
                     </label>
@@ -275,15 +275,15 @@
                   </div>
                 {/each}
                 <div class="flex items-center justify-between gap-2">
-                  <p class="text-[11px] text-muted" role="status">{assignedCount} of {data.speakers.length} speaker labels named</p>
+                  <p class="text-[13px] text-muted" role="status">{assignedCount} of {data.speakers.length} speaker labels named</p>
                   <button class="btn shrink-0 disabled:opacity-50" disabled={working || saving || !hasBulkNames} onclick={applyNamesToAllParts}>Apply to all parts</button>
                 </div>
                 <details class="rounded-lg border border-line px-3 py-2">
-                  <summary class="cursor-pointer text-[12px] font-semibold">Review speaker assignments by part</summary>
+                  <summary class="cursor-pointer text-sm font-semibold">Review speaker assignments by part</summary>
                   {#each byPart as [part, speakers] (part)}
                     <div class="mt-2 flex flex-col gap-1.5 border-t border-line py-2">
                       <div class="flex items-center justify-between gap-2">
-                        <p class="text-[11px] font-semibold text-muted">Part {part}</p>
+                        <p class="text-[13px] font-semibold text-muted">Part {part}</p>
                         {#if speakers.length === 2}
                           <button class="btn disabled:opacity-50" disabled={working || saving || names[speakers[0].id] === names[speakers[1].id]} onclick={() => swapNames(speakers[0], speakers[1])}>Swap names</button>
                         {/if}
@@ -305,7 +305,7 @@
               {:else}
                 {#each data.speakers as speaker (speaker.id)}
                   <div class="flex items-end gap-2">
-                    <label class="flex min-w-0 flex-1 flex-col gap-1 text-[11px] text-muted">
+                    <label class="flex min-w-0 flex-1 flex-col gap-1 text-[13px] text-muted">
                       {speaker.label}
                       <input class="field w-full" bind:value={names[speaker.id]} maxlength="80" placeholder="Enter name" disabled={working || saving} />
                     </label>
@@ -322,7 +322,7 @@
           {#if data.text !== null}
             <section class="flex flex-col gap-2 border-t border-line pt-3" aria-labelledby="transcript-text-title">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <h3 id="transcript-text-title" class="text-[13px] font-bold">Transcript</h3>
+                <h3 id="transcript-text-title" class="text-sm font-bold">Transcript</h3>
                 <div class="flex gap-1.5">
                   <button class="btn" onclick={copyTranscript} disabled={!data.text}>Copy</button>
                   {#if data.markdownPath}
@@ -332,11 +332,11 @@
                   {/if}
                 </div>
               </div>
-              <p class="text-[11px] text-muted">{data.model}{data.cost !== null ? ` · US$${data.cost.toFixed(4)}` : ""}</p>
+              <p class="text-[13px] text-muted">{data.model}{data.cost !== null ? ` · US$${data.cost.toFixed(4)}` : ""}</p>
               {#if data.speakerLabels && data.text && !data.speakers.length}
-                <p class="text-[11px] text-muted">The model returned text without speaker labels.</p>
+                <p class="text-[13px] text-muted">The model returned text without speaker labels.</p>
               {/if}
-              <p class="selectable rounded-lg border border-line bg-bg p-3 text-[13px] leading-relaxed break-words whitespace-pre-wrap">{data.text || "No speech detected."}</p>
+              <p class="selectable rounded-lg border border-line bg-bg p-3 text-sm leading-relaxed break-words whitespace-pre-wrap">{data.text || "No speech detected."}</p>
             </section>
           {/if}
         {/if}

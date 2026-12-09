@@ -47,8 +47,8 @@
   }
 </script>
 
-<form class="flex flex-col gap-2.5" onsubmit={(event) => { event.preventDefault(); if (apiKey.trim() && !savingKey) saveKey(); }}>
-  <label class="flex flex-col gap-1 text-[12px] text-muted">
+<form class="flex flex-col gap-2" onsubmit={(event) => { event.preventDefault(); if (apiKey.trim() && !savingKey) saveKey(); }}>
+  <label class="flex flex-col gap-1 text-sm text-muted">
     OpenRouter API key
     <input
       class="field w-full font-mono"
@@ -61,7 +61,7 @@
       bind:value={apiKey}
     />
   </label>
-  {#if keyError}<p role="alert" class="selectable text-[12px] text-rec">{keyError}</p>{/if}
+  {#if keyError}<p role="alert" class="selectable text-sm text-rec">{keyError}</p>{/if}
   <div class="flex justify-end gap-2">
     {#if keySaved}
       <button class="btn disabled:opacity-50" type="button" disabled={savingKey} onclick={() => saveKey(true)}>Remove key</button>
@@ -70,8 +70,8 @@
   </div>
 </form>
 
-<form class="flex flex-col gap-2.5" onsubmit={saveSettings}>
-  <label class="flex flex-col gap-1 text-[12px] text-muted">
+<form class="flex flex-col gap-2" onsubmit={saveSettings}>
+  <label class="flex flex-col gap-1 text-sm text-muted">
     Transcription model
     <input class="field w-full font-mono" list="transcription-models" bind:value={settings.model} spellcheck="false" autocomplete="off" required disabled={savingSettings} />
   </label>
@@ -79,18 +79,18 @@
     <option value="nvidia/nemotron-3.5-transcribe">Nemotron 3.5 Transcribe</option>
     <option value="microsoft/mai-transcribe-2.5">MAI-Transcribe 2.5</option>
   </datalist>
-  <label class="flex flex-col gap-1 text-[12px] text-muted">
+  <label class="flex flex-col gap-1 text-sm text-muted">
     Language code
     <input class="field w-full" bind:value={settings.language} placeholder="Auto-detect (or enter en, fr, …)" maxlength="2" disabled={savingSettings} />
   </label>
-  <label class="flex flex-col gap-1 text-[12px] text-muted">
+  <label class="flex flex-col gap-1 text-sm text-muted">
     Default recording context
     <textarea class="field w-full resize-y" rows="2" maxlength="6000" bind:value={settings.defaultContext} disabled={savingSettings} placeholder="Names, project terms, and unusual spellings"></textarea>
   </label>
-  <label class="flex items-start gap-2.5 text-[12px]">
+  <label class="flex items-start gap-2.5 text-sm">
     <input type="checkbox" class="mt-0.5 accent-copper" bind:checked={settings.speakerLabels} disabled={savingSettings} />
-    <span>Detect speaker turns <small class="block text-[11px] text-muted">Supported by Nemotron 3.5 Transcribe and MAI-Transcribe 2.5.</small></span>
+    <span>Detect speaker turns <small class="block text-[13px] text-muted">Supported by Nemotron 3.5 Transcribe and MAI-Transcribe 2.5.</small></span>
   </label>
-  {#if settingsError}<p role="alert" class="selectable text-[12px] text-rec">{settingsError}</p>{/if}
+  {#if settingsError}<p role="alert" class="selectable text-sm text-rec">{settingsError}</p>{/if}
   <button class="btn self-end disabled:opacity-50" type="submit" disabled={savingSettings}>Save transcription settings</button>
 </form>

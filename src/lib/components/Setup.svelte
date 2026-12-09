@@ -76,9 +76,9 @@
 
 <svelte:window onkeydown={onHotkey} />
 
-<div class="flex flex-col gap-5 px-1 pb-4">
+<div class="flex flex-col gap-4 px-1 pb-3">
   {#if locked}
-    <p class="rounded-lg bg-raised px-3 py-2 text-[11px] text-muted">Device and format changes apply to the next recording.</p>
+    <p class="rounded-lg bg-raised px-3 py-2 text-[13px] text-muted">Device and format changes apply to the next recording.</p>
   {/if}
 
   <fieldset class="group-set">
@@ -98,9 +98,9 @@
         </select>
       </label>
     {/each}
-    <div class="flex items-center justify-between">
-      <p class="text-[11px] text-faint">“Windows default” follows changes, even mid-recording.</p>
-      <button class="btn" onclick={() => app.loadDevices()}>Refresh</button>
+    <div class="flex items-center justify-between gap-2">
+      <p class="text-[13px] text-muted">“Windows default” follows changes, even mid-recording.</p>
+      <button class="btn shrink-0" onclick={() => app.loadDevices()}>Refresh</button>
     </div>
   </fieldset>
 
@@ -108,7 +108,7 @@
     <legend>Output</legend>
     <div class="row">
       <span>Folder</span>
-      <p class="selectable flex-1 truncate rounded-lg border border-line bg-bg px-2.5 py-1.5 font-mono text-[11px]" title={s.outputDir}>{s.outputDir}</p>
+      <p class="selectable flex-1 truncate rounded-lg border border-line bg-bg px-2.5 py-1.5 font-mono text-[13px]" title={s.outputDir}>{s.outputDir}</p>
     </div>
     <div class="flex justify-end gap-2">
       <button class="btn" onclick={chooseFolder}>Change…</button>
@@ -171,11 +171,11 @@
     </label>
     <div class="row">
       <span>Hotkey</span>
-      <button class="field flex-1 text-left font-mono text-[12px] {capturing ? '!border-copper text-copper' : ''}" onclick={() => (capturing = !capturing)}>
+      <button class="field flex-1 text-left font-mono {capturing ? '!border-copper text-copper' : ''}" onclick={() => (capturing = !capturing)}>
         {capturing ? "Press a key combination… (Esc to cancel)" : prettyAccelerator(s.globalHotkey)}
       </button>
     </div>
-    <p class="text-[11px] text-faint">In the window: Ctrl+R record/stop · Ctrl+P pause · Ctrl+M mute mic · Ctrl+, settings</p>
+    <p class="text-[13px] text-muted">In the window: Ctrl+R record/stop · Ctrl+P pause · Ctrl+M mute mic · Ctrl+, settings</p>
   </fieldset>
 
   <fieldset class="group-set">
@@ -199,8 +199,8 @@
       <input type="checkbox" checked={s.autoUpdate} onchange={(e) => app.saveSettings({ autoUpdate: (e.target as HTMLInputElement).checked })} />
       <span>Check for updates on launch</span>
     </label>
-    <div class="flex items-center justify-between">
-      <p class="font-mono text-[11px] text-faint">Earwig v{app.version}</p>
+    <div class="flex items-center justify-between gap-2">
+      <p class="font-mono text-[13px] text-muted">Earwig v{app.version}</p>
       <button class="btn" onclick={() => app.checkForUpdate(true)}>Check for updates</button>
     </div>
   </fieldset>
@@ -211,12 +211,12 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
     border-top: 1px solid var(--c-line);
-    padding-top: 12px;
+    padding-top: 8px;
   }
   legend {
-    font-size: 10.5px;
+    font-size: 12px;
     font-weight: 700;
     letter-spacing: 0.12em;
     text-transform: uppercase;
@@ -226,19 +226,19 @@
   .row {
     display: flex;
     align-items: center;
-    gap: 10px;
-    font-size: 12.5px;
+    gap: 8px;
+    font-size: 14px;
   }
   .row > span:first-child {
-    width: 112px;
+    width: 118px;
     flex-shrink: 0;
     color: var(--c-muted);
   }
   .toggle {
     display: flex;
-    gap: 10px;
+    gap: 8px;
     align-items: flex-start;
-    font-size: 12.5px;
+    font-size: 14px;
     cursor: pointer;
   }
   .toggle input {
@@ -249,15 +249,16 @@
   }
   .toggle small {
     display: block;
-    color: var(--c-faint);
-    font-size: 11px;
+    color: var(--c-muted);
+    font-size: 13px;
     margin-top: 1px;
   }
   :global(.btn) {
     border: 1px solid var(--c-line);
     border-radius: 8px;
-    padding: 5px 12px;
-    font-size: 12px;
+    padding: 4px 10px;
+    font-size: 14px;
+    line-height: 20px;
     font-weight: 600;
     color: var(--c-ink);
     background: var(--c-raised);

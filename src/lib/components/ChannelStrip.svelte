@@ -36,9 +36,9 @@
   }
 </script>
 
-<section class="rounded-2xl border border-line bg-surface/80 px-4 pt-3 pb-2.5 {enabled ? '' : 'opacity-50'}">
-  <header class="mb-2 flex items-center gap-2">
-    <span class="grid size-6 place-items-center rounded-md bg-raised text-copper" aria-hidden="true">
+<section class="rounded-2xl border border-line bg-surface/80 px-3 py-2 {enabled ? '' : 'opacity-50'}">
+  <header class="mb-1.5 flex items-center gap-2">
+    <span class="grid size-6 shrink-0 place-items-center rounded-md bg-raised text-copper" aria-hidden="true">
       {#if which === "mic"}
         <svg viewBox="0 0 24 24" class="size-3.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"
           ><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg
@@ -51,18 +51,18 @@
     </span>
     <div class="min-w-0 flex-1">
       <div class="flex items-baseline gap-2">
-        <h2 class="text-[13px] font-semibold tracking-wide">{which === "mic" ? "Microphone" : "System audio"}</h2>
+        <h2 class="text-sm font-semibold">{which === "mic" ? "Microphone" : "System audio"}</h2>
         {#if status === "lost"}
-          <span class="rounded bg-warn/15 px-1.5 text-[10px] font-semibold text-warn uppercase">disconnected</span>
+          <span class="rounded bg-warn/15 px-1.5 text-xs font-semibold text-warn uppercase">disconnected</span>
         {:else if status === "waiting"}
-          <span class="rounded bg-raised px-1.5 text-[10px] font-semibold text-muted uppercase">waiting</span>
+          <span class="rounded bg-raised px-1.5 text-xs font-semibold text-muted uppercase">waiting</span>
         {/if}
       </div>
-      <p class="truncate text-[11px] {deviceMissing ? 'text-warn' : 'text-muted'}" title={deviceName}>{deviceName}</p>
+      <p class="truncate text-[13px] {deviceMissing ? 'text-warn' : 'text-muted'}" title={deviceName}>{deviceName}</p>
     </div>
     {#if which === "mic"}
       <button
-        class="rounded-lg border px-2.5 py-1 text-[11px] font-semibold tracking-wide transition-colors {muted
+        class="shrink-0 rounded-lg border px-2 py-1 text-[13px] font-semibold tracking-wide transition-colors {muted
           ? 'border-rec/60 bg-rec/15 text-rec'
           : 'border-line text-muted hover:border-copper/60 hover:text-ink'}"
         aria-pressed={muted}
@@ -75,9 +75,9 @@
 
   <Meter {which} {muted} />
 
-  <div class="mt-1.5 flex items-center gap-3">
+  <div class="mt-1 flex items-center gap-2">
     <input
-      class="gain flex-1"
+      class="gain min-w-0 flex-1"
       type="range"
       min={MIN_DB}
       max={MAX_DB}
@@ -90,9 +90,9 @@
       ondblclick={() => app.setGain(which, 1)}
       title="Double-click to reset to 0 dB"
     />
-    <span class="w-16 text-right font-mono text-[11px] text-muted tabular-nums">{formatDb(gainDb)}</span>
+    <span class="w-16 shrink-0 text-right font-mono text-[13px] text-muted tabular-nums">{formatDb(gainDb)}</span>
   </div>
   {#if status === "lost"}
-    <p class="mt-1 text-[11px] text-warn">Recording silence on this source until the device comes back.</p>
+    <p class="mt-1 text-[13px] text-warn">Recording silence on this source until the device comes back.</p>
   {/if}
 </section>

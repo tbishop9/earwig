@@ -89,7 +89,7 @@
 
 <div class="relative">
   <canvas bind:this={canvas} class="block h-3 w-full" aria-hidden="true"></canvas>
-  <div class="relative mt-1 h-3 font-mono text-[9px] leading-none text-faint" aria-hidden="true">
+  <div class="relative mt-0.5 h-3 font-mono text-[11px] leading-none text-muted" aria-hidden="true">
     <span class="absolute left-0">−60</span>
     {#each [-40, -24, -12, -6] as db}
       <span class="absolute -translate-x-1/2" style="left: {meterPosition(db, FLOOR) * 100}%">{db}</span>

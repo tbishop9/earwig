@@ -25,24 +25,24 @@
     app.toast("info", "Log copied");
   }
 
-  const color: Record<string, string> = { ERROR: "text-rec", WARN: "text-warn", INFO: "text-ok", DEBUG: "text-muted", TRACE: "text-faint" };
+  const color: Record<string, string> = { ERROR: "text-rec", WARN: "text-warn", INFO: "text-ok", DEBUG: "text-muted", TRACE: "text-muted" };
 </script>
 
 <div class="flex h-full flex-col gap-2 px-1 pb-2">
   {#if app.status}
-    <div class="grid grid-cols-2 gap-2 font-mono text-[10.5px]">
+    <div class="grid grid-cols-2 gap-2 font-mono text-xs">
       <div class="rounded-lg bg-raised px-2 py-1.5">
-        <p class="text-faint">MIC</p>
+        <p class="text-muted">MIC</p>
         <p>{app.status.mic} · offset {app.status.micOffsetMs.toFixed(2)} ms</p>
       </div>
       <div class="rounded-lg bg-raised px-2 py-1.5">
-        <p class="text-faint">SYSTEM</p>
+        <p class="text-muted">SYSTEM</p>
         <p>{app.status.system} · offset {app.status.systemOffsetMs.toFixed(2)} ms</p>
       </div>
     </div>
   {/if}
   <div class="flex items-center gap-2">
-    <select class="field py-1 text-[11px]" bind:value={level} aria-label="Log level">
+    <select class="field" bind:value={level} aria-label="Log level">
       <option value="info">Info and above</option>
       <option value="warn">Warnings only</option>
       <option value="all">Everything</option>
@@ -54,16 +54,16 @@
   <div
     bind:this={list}
     onscroll={onScroll}
-    class="selectable min-h-0 flex-1 overflow-auto rounded-xl border border-line bg-bg p-2 font-mono text-[10.5px] leading-[1.55]"
+    class="selectable min-h-16 flex-1 overflow-auto rounded-xl border border-line bg-bg p-2 font-mono text-xs leading-[1.55]"
   >
     {#each lines as l}
       <div class="break-words whitespace-pre-wrap">
-        <span class="text-faint">{l.time}</span>
+        <span class="text-muted">{l.time}</span>
         <span class={color[l.level] ?? ""}>{l.level.padEnd(5)}</span>
         <span>{l.message}</span>
       </div>
     {:else}
-      <p class="text-faint">Nothing logged yet.</p>
+      <p class="text-muted">Nothing logged yet.</p>
     {/each}
   </div>
 </div>

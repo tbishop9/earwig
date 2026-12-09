@@ -13,7 +13,7 @@
 </script>
 
 <button
-  class="group relative grid size-32 place-items-center rounded-full transition-transform duration-150 active:scale-95 disabled:cursor-wait"
+  class="group relative grid size-28 place-items-center rounded-full transition-transform duration-150 active:scale-95 disabled:cursor-wait [@media(max-height:700px)]:size-20"
   aria-label={label}
   title={label}
   disabled={app.isBusy}
@@ -44,7 +44,7 @@
     ></span>
   {:else}
     <span
-      class="relative size-14 rounded-full bg-gradient-to-b from-[#ff7462] to-rec shadow-[0_0_28px_-6px_var(--c-rec)] transition-transform group-hover:scale-105"
+      class="relative size-14 rounded-full bg-gradient-to-b from-[#ff7462] to-rec shadow-[0_0_28px_-6px_var(--c-rec)] transition-transform group-hover:scale-105 [@media(max-height:700px)]:size-11"
     ></span>
   {/if}
 </button>

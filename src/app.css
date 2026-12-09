@@ -150,21 +150,22 @@ input[type="range"].gain::-webkit-slider-thumb {
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.4);
 }
 
-select.field,
-input.field {
-  background: var(--c-bg);
-  border: 1px solid var(--c-line);
-  border-radius: 8px;
-  padding: 6px 10px;
-  color: var(--c-ink);
-  font: inherit;
-  font-size: 13px;
-  min-width: 0;
-}
-select.field:focus,
-input.field:focus {
-  border-color: var(--c-copper);
-  outline: none;
+@layer components {
+  .field {
+    min-width: 0;
+    border: 1px solid var(--c-line);
+    border-radius: 8px;
+    padding: 4px 8px;
+    background: var(--c-bg);
+    color: var(--c-ink);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+  }
+
+  .field:focus {
+    border-color: var(--c-copper);
+    outline: none;
+  }
 }
 
 @keyframes pulse-ring {

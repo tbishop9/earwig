@@ -84,7 +84,7 @@
 
 <div class="flex h-full flex-col">
   <!-- Header -->
-  <header class="flex items-center gap-2.5 px-5 pt-4">
+  <header class="flex items-center gap-2.5 px-4 pt-3">
     <svg viewBox="0 0 64 64" class="size-6" aria-hidden="true">
       <g fill="var(--c-copper)">
         <ellipse cx="32" cy="15" rx="5" ry="4.4" />
@@ -99,19 +99,19 @@
       </g>
       <circle cx="32" cy="55" r="3" fill="var(--c-rec)" />
     </svg>
-    <h1 class="text-[17px] font-bold tracking-tight">Earwig</h1>
+    <h1 class="text-lg font-bold tracking-tight">Earwig</h1>
     <span class="flex-1"></span>
     {#if app.kind === "recording"}
-      <span class="flex items-center gap-1.5 rounded-full bg-rec/15 px-2.5 py-0.5 text-[10.5px] font-bold tracking-[0.14em] text-rec">
+      <span class="flex items-center gap-1.5 rounded-full bg-rec/15 px-2.5 py-0.5 text-xs font-bold tracking-[0.14em] text-rec">
         <span class="size-1.5 rounded-full bg-rec" style="animation: pulse-ring 1.2s ease-out infinite"></span>REC
       </span>
     {:else if app.kind === "paused"}
-      <span class="rounded-full bg-warn/15 px-2.5 py-0.5 text-[10.5px] font-bold tracking-[0.14em] text-warn">PAUSED</span>
+      <span class="rounded-full bg-warn/15 px-2.5 py-0.5 text-xs font-bold tracking-[0.14em] text-warn">PAUSED</span>
     {/if}
   </header>
 
   <!-- Transport -->
-  <section class="flex flex-col items-center px-5 pt-3 pb-4">
+  <section class="flex flex-col items-center px-4 pt-2 pb-2.5">
     <div class="relative flex items-center justify-center">
       <RecordButton />
       {#if app.isRecording}
@@ -130,58 +130,58 @@
       {/if}
     </div>
     <p
-      class="mt-3 font-mono text-[40px] leading-none font-semibold tracking-tight tabular-nums {app.kind === 'recording'
+      class="mt-2 font-mono text-[40px] leading-none font-semibold tracking-tight tabular-nums [@media(max-height:700px)]:text-[32px] {app.kind === 'recording'
         ? 'text-ink'
         : app.kind === 'paused'
           ? 'text-warn'
-          : 'text-faint'}"
+          : 'text-muted'}"
       aria-live="off"
     >
       {formatElapsed(elapsed)}
     </p>
-    <p class="mt-1.5 max-w-full truncate text-[12px] text-muted" title={caption}>{caption}</p>
+    <p class="mt-1 max-w-full truncate text-sm text-muted" title={caption}>{caption}</p>
     {#if app.engineState.state === "error"}
-      <div class="mt-2 w-full rounded-xl border border-rec/40 bg-rec/10 px-3 py-2 text-[12px]">
+      <div class="mt-2 w-full rounded-xl border border-rec/40 bg-rec/10 px-3 py-2 text-sm">
         <p class="selectable break-words">{app.engineState.message}</p>
-        <button class="mt-1 text-[11px] font-semibold text-muted hover:text-ink" onclick={() => engine.dismissError()}
+        <button class="mt-1 text-[13px] font-semibold text-muted hover:text-ink" onclick={() => engine.dismissError()}
           >Dismiss</button
         >
       </div>
     {/if}
     {#if app.status?.writeError}
-      <p class="mt-2 rounded-lg bg-rec/10 px-3 py-1.5 text-[11.5px] text-rec">Disk problem: {app.status.writeError}</p>
+      <p class="mt-2 rounded-lg bg-rec/10 px-3 py-1.5 text-[13px] text-rec">Disk problem: {app.status.writeError}</p>
     {/if}
   </section>
 
   <!-- Channels -->
   {#if app.settings}
-    <div class="flex flex-col gap-2 px-4">
+    <div class="flex flex-col gap-1.5 px-4">
       <ChannelStrip which="mic" />
       <ChannelStrip which="sys" />
     </div>
   {/if}
 
   <!-- Lower panel -->
-  <div class="mt-3 flex min-h-0 flex-1 flex-col border-t border-line bg-surface/60">
-    <div class="px-4 pt-2"><Banners /></div>
-    <div class="flex gap-1 px-4 pt-2" role="tablist">
+  <div class="mt-2 flex min-h-0 flex-1 flex-col border-t border-line bg-surface/60">
+    <div class="px-4"><Banners /></div>
+    <div class="flex gap-1 px-4 pt-1" role="tablist">
       {#each tabs as t}
         <button
           role="tab"
           aria-selected={app.tab === t.id}
-          class="relative rounded-lg px-3 py-1.5 text-[12px] font-semibold transition-colors {app.tab === t.id ? 'text-ink' : 'text-muted hover:text-ink'}"
+          class="relative rounded-lg px-2.5 py-1 text-sm font-semibold transition-colors {app.tab === t.id ? 'text-ink' : 'text-muted hover:text-ink'}"
           onclick={() => (app.tab = t.id)}
         >
           {t.label}
           {#if app.tab === t.id}
-            <span class="absolute inset-x-3 -bottom-px h-0.5 rounded bg-copper"></span>
+            <span class="absolute inset-x-2.5 -bottom-px h-0.5 rounded bg-copper"></span>
           {/if}
         </button>
       {/each}
     </div>
-    <div class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 pt-3 {app.tab === 'log' ? 'overflow-hidden' : ''}">
+    <div class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 pt-2">
       {#if !ready || !app.settings}
-        <p class="p-4 text-[12px] text-faint">Loading…</p>
+        <p class="p-3 text-sm text-muted">Loading…</p>
       {:else if app.tab === "takes"}
         <TakeList />
       {:else if app.tab === "setup"}

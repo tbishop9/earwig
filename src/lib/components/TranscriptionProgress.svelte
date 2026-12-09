@@ -15,13 +15,13 @@
 </script>
 
 <div class="flex flex-col gap-1 {compact ? 'mt-1 max-w-40' : ''}">
-  <p role="status" class="flex items-center justify-between gap-2 text-copper {compact ? 'text-[10px]' : 'text-[12px] font-semibold'}">
+  <p role="status" class="flex items-center justify-between gap-2 text-copper {compact ? 'text-xs' : 'text-sm font-semibold'}">
     <span>{label}</span>
     {#if percent !== undefined}<span class="font-mono tabular-nums">{percent}%</span>{/if}
   </p>
   <progress class="block h-1.5 w-full accent-copper" max="100" value={percent || undefined} aria-label="Transcription progress"></progress>
   {#if !compact && status && !status.finishing && !status.wholeRecording}
-    <p class="text-[11px] text-muted">
+    <p class="text-[13px] text-muted">
       {#if total}{formatElapsed(Math.min(seconds, total))} of {formatElapsed(total)} transcribed
       {:else}{status.savedParts} audio {status.savedParts === 1 ? "part" : "parts"} saved{/if}
     </p>

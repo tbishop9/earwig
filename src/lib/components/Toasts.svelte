@@ -5,7 +5,7 @@
 <div class="pointer-events-none fixed inset-x-3 bottom-3 z-40 flex flex-col items-center gap-2" aria-live="polite">
   {#each app.toasts as t (t.id)}
     <div
-      class="pointer-events-auto flex max-w-full items-center gap-3 rounded-xl border bg-raised px-3.5 py-2 text-[12px] shadow-xl shadow-black/30 {t.kind ===
+      class="pointer-events-auto flex max-w-full items-center gap-3 rounded-xl border bg-raised px-3.5 py-2 text-sm shadow-xl shadow-black/30 {t.kind ===
       'error'
         ? 'border-rec/50'
         : t.kind === 'success'
