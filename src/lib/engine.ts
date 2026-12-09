@@ -100,6 +100,13 @@ export interface Transcript {
   markdownPath: string | null;
 }
 
+export interface TranscriptionProgress {
+  savedParts: number;
+  savedSeconds: number;
+  finishing: boolean;
+  wholeRecording: boolean;
+}
+
 export interface Take {
   path: string;
   name: string;
@@ -158,8 +165,8 @@ export const engine = {
   deleteTake: (path: string) => invoke<void>("delete_take", { path }),
   renameTake: (path: string, name: string) => invoke<string>("rename_take", { path, name }),
   getTranscript: (path: string) => invoke<Transcript>("get_transcript", { path }),
-  transcribeTake: (path: string, context: string, onProgress: (savedChunks: number) => void) => {
-    const progress = new Channel<number>(onProgress);
+  transcribeTake: (path: string, context: string, onProgress: (status: TranscriptionProgress) => void) => {
+    const progress = new Channel<TranscriptionProgress>(onProgress);
     return invoke<Transcript>("transcribe_take", { path, context, progress });
   },
   saveSpeakerNames: (path: string, names: Record<string, string>) =>

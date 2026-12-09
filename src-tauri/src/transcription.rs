@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, Metadata};
-use std::io::{self, Cursor, Write};
+use std::io::{self, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use earwig_engine::encoder::Mp3Encoder;
 use reqwest::blocking::{multipart, Client};
 use reqwest::{redirect, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -22,9 +25,14 @@ use crate::settings::TranscriptionSettings;
 
 const ENDPOINT: &str = "https://openrouter.ai/api/v1/audio/transcriptions";
 const MAX_CONTEXT_CHARS: usize = 6000;
-// Even at the highest MP3 sample rate, these PCM uploads fit the request size limit.
-const CHUNK_SECONDS: usize = 90;
+pub const NEMOTRON_MODEL: &str = "nvidia/nemotron-3.5-transcribe";
+const WHOLE_RECORDING_SECONDS: f64 = 3600.0;
+// Leave room for base64's 4:3 expansion and the JSON fields within 25 MB.
+const MAX_INLINE_AUDIO: u64 = 18_500_000;
+const LONG_PART_SECONDS: usize = 180;
+const SHORT_PART_SECONDS: usize = 90;
 const PAUSE_WINDOW_SECONDS: usize = 5;
+const CONCURRENT_PARTS: usize = 3;
 
 #[derive(Default, Deserialize, Serialize)]
 struct Sidecar {
@@ -36,61 +44,171 @@ struct Sidecar {
 mod tests {
     use super::*;
     use earwig_engine::encoder::Mp3Encoder;
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn recording(path: &Path, seconds: usize) -> Result<()> {
+        let mut encoder = Mp3Encoder::create(path, 16_000, 2, 6.0)?;
+        let silence = vec![0.0; 32_000];
+        for _ in 0..seconds {
+            encoder.encode(&silence)?;
+        }
+        encoder.finish()?;
+        Ok(())
+    }
+
+    fn reply(text: &str) -> Response {
+        serde_json::from_value(json!({
+            "text": text,
+            "segments": [{"start": 1.0, "end": 3.0, "text":text, "speaker":0}],
+            "usage": {"cost": 0.01},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn whole_recording_uses_one_request_and_preserves_speaker_labels() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("Meeting.mp3");
+        recording(&path, 2)?;
+        let original = fs::read(&path)?;
+        let settings = TranscriptionSettings::default();
+        let requests = AtomicUsize::new(0);
+        let status = Cell::new(Progress::default());
+        let transcript = process(
+            &path,
+            &settings,
+            "Jim, Glenn",
+            |value| status.set(value),
+            |format, bytes| {
+                requests.fetch_add(1, Ordering::Relaxed);
+                assert_eq!(bytes, original);
+                let body = json_upload(&settings, "Jim, Glenn", format, &bytes);
+                assert_eq!(body["input_audio"]["format"], "mp3");
+                assert_eq!(body["provider"]["only"], json!(["morph/nvfp4"]));
+                assert_eq!(body["diarize"], true);
+                assert_eq!(body["keyterms"], json!(["Jim", "Glenn"]));
+                Ok(reply("Hello"))
+            },
+        )?;
+        assert_eq!(requests.into_inner(), 1);
+        assert!(status.get().whole_recording && status.get().finishing);
+        assert_eq!(transcript.speakers.len(), 1);
+        assert_eq!(transcript.speakers[0].part, 1);
+
+        let compressed = whole_mp3(&path, MAX_INLINE_AUDIO + 1)?.unwrap();
+        assert_eq!(fs::read(&path)?, original);
+        let copy = dir.path().join("Upload.mp3");
+        fs::write(&copy, compressed)?;
+        let mut copy = AudioChunks::open(File::open(copy)?)?;
+        assert_eq!(copy.rate, 24_000);
+        assert_eq!(copy.channels, 1);
+        assert!((copy.next_chunk(90)?.unwrap().1 - 2.0).abs() < 0.1);
+        Ok(())
+    }
+
+    #[test]
+    fn retries_a_failed_long_part_without_retrying_the_full_recording() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("Meeting.mp3");
+        recording(&path, 200)?;
+        let settings = TranscriptionSettings::default();
+        let whole_requests = AtomicUsize::new(0);
+        let result = process(
+            &path,
+            &settings,
+            "Jim, Glenn",
+            |_| {},
+            |format, bytes| {
+                if matches!(format, AudioFormat::Mp3) {
+                    whole_requests.fetch_add(1, Ordering::Relaxed);
+                    return Err(PartRequired("OpenRouter timed out").into());
+                }
+                let wav = hound::WavReader::new(Cursor::new(bytes))?;
+                if wav.duration() < wav.spec().sample_rate * 30 {
+                    Ok(reply("Welcome"))
+                } else {
+                    assert!(wav.duration() >= wav.spec().sample_rate * 175);
+                    bail!("Temporary failure")
+                }
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(whole_requests.into_inner(), 1);
+        assert_eq!(read(&path, &settings)?.saved_chunks, 1);
+
+        let retried = AtomicUsize::new(0);
+        let transcript = process(
+            &path,
+            &settings,
+            "Jim, Glenn",
+            |_| {},
+            |format, bytes| {
+                assert!(matches!(format, AudioFormat::Wav));
+                let wav = hound::WavReader::new(Cursor::new(bytes))?;
+                assert!(wav.duration() >= wav.spec().sample_rate * 175);
+                retried.fetch_add(1, Ordering::Relaxed);
+                Ok(reply("Hello"))
+            },
+        )?;
+        assert_eq!(retried.into_inner(), 1);
+        assert!(transcript.speakers[1].start > 175.0);
+        Ok(())
+    }
 
     #[test]
     fn resumes_a_saved_part_and_writes_named_turns_to_markdown() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("Meeting.mp3");
-        let mut encoder = Mp3Encoder::create(&path, 16_000, 2, 6.0)?;
-        let silence = vec![0.0; 32_000];
-        for _ in 0..100 {
-            encoder.encode(&silence)?;
-        }
-        encoder.finish()?;
-
-        let settings = TranscriptionSettings::default();
-        let reply = |text: &str| {
-            serde_json::from_value::<Response>(json!({
-                "text": text,
-                "segments": [{"start": 1.0, "end": 3.0, "text":text, "speaker":0}],
-                "usage": {"cost": 0.01},
-            }))
-            .unwrap()
+        recording(&path, 100)?;
+        let settings = TranscriptionSettings {
+            model: "openai/whisper-1".into(),
+            ..TranscriptionSettings::default()
         };
-        let mut uploads = 0;
+        let uploads = AtomicUsize::new(0);
         let first = process(
             &path,
             &settings,
             "Jim, Priya",
             |_| {},
-            |wav| {
-                uploads += 1;
+            |_, wav| {
+                uploads.fetch_add(1, Ordering::Relaxed);
                 let wav = hound::WavReader::new(Cursor::new(wav))?;
                 assert_eq!(wav.spec().channels, 1);
-                if uploads == 1 {
-                    Ok(reply("Hello"))
+                if wav.duration() < wav.spec().sample_rate * 20 {
+                    Ok(reply("Welcome"))
                 } else {
                     bail!("Temporary failure")
                 }
             },
         );
         assert!(first.is_err());
-        assert_eq!(uploads, 2);
+        assert_eq!(uploads.into_inner(), 2);
         assert_eq!(read(&path, &settings)?.saved_chunks, 1);
         assert!(!markdown_path(&path).exists());
 
-        let mut resumed_uploads = 0;
+        // Existing checkpoints have no request plan and used 90-second parts.
+        let checkpoint = sidecar_path(&path);
+        let mut previous: serde_json::Value = serde_json::from_slice(&fs::read(&checkpoint)?)?;
+        previous["pending"].as_object_mut().unwrap().remove("plan");
+        fs::write(&checkpoint, serde_json::to_vec(&previous)?)?;
+
+        let resumed_uploads = AtomicUsize::new(0);
+        let progress = Cell::new(Progress::default());
         let result = process(
             &path,
             &settings,
             "Jim, Priya",
-            |_| {},
-            |_| {
-                resumed_uploads += 1;
-                Ok(reply("Welcome"))
+            |status| progress.set(status),
+            |_, _| {
+                resumed_uploads.fetch_add(1, Ordering::Relaxed);
+                Ok(reply("Hello"))
             },
         )?;
-        assert_eq!(resumed_uploads, 1);
+        assert_eq!(resumed_uploads.into_inner(), 1);
+        assert_eq!(progress.get().saved_parts, 2);
+        assert!((progress.get().saved_seconds - 100.0).abs() < 1.0);
+        assert!(progress.get().finishing);
         assert_eq!(
             result.speakers.len(),
             2,
@@ -126,9 +244,40 @@ struct Run {
     language: String,
     context: String,
     speaker_labels: bool,
-    chunks: Vec<ChunkTranscript>,
+    #[serde(default)]
+    plan: RequestPlan,
+    // A failed part can leave a gap when another request finishes successfully.
+    chunks: Vec<Option<ChunkTranscript>>,
     cost: Option<f64>,
     names: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RequestPlan {
+    #[default]
+    ShortParts,
+    LongParts,
+    WholeRecording,
+}
+
+fn uses_azure(model: &str) -> bool {
+    model.starts_with("microsoft/mai-transcribe-2") || model == "microsoft/azure-llm-speech"
+}
+
+#[derive(Clone, Copy)]
+enum AudioFormat {
+    Mp3,
+    Wav,
+}
+
+impl AudioFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Mp3 => "mp3",
+            Self::Wav => "wav",
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -136,6 +285,22 @@ struct ChunkTranscript {
     offset: f64,
     text: String,
     turns: Vec<Turn>,
+}
+
+struct AudioPart {
+    index: usize,
+    offset: f64,
+    duration: f64,
+    wav: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    saved_parts: usize,
+    saved_seconds: f64,
+    finishing: bool,
+    whole_recording: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -221,7 +386,7 @@ impl Sidecar {
                 .map(|run| run.render(&speakers, false)),
             model: self.completed.as_ref().map(|run| run.model.clone()),
             cost: self.completed.as_ref().and_then(|run| run.cost),
-            saved_chunks: self.pending.as_ref().map_or(0, |run| run.chunks.len()),
+            saved_chunks: self.pending.as_ref().map_or(0, Run::saved_parts),
             pending: self.pending.is_some(),
             speaker_labels: self
                 .completed
@@ -238,9 +403,23 @@ impl Sidecar {
 }
 
 impl Run {
+    fn saved_parts(&self) -> usize {
+        self.chunks.iter().flatten().count()
+    }
+
+    fn record(&mut self, index: usize, offset: f64, response: Response) {
+        let cost = response.usage.as_ref().and_then(|usage| usage.cost);
+        self.cost = self.cost.zip(cost).map(|(total, cost)| total + cost);
+        if self.chunks.len() <= index {
+            self.chunks.resize_with(index + 1, || None);
+        }
+        self.chunks[index] = Some(response.into_chunk(offset));
+    }
+
     fn speakers(&self) -> Vec<SpeakerSample> {
         let mut speakers: Vec<SpeakerSample> = Vec::new();
         for (part, chunk) in self.chunks.iter().enumerate() {
+            let Some(chunk) = chunk else { continue };
             let mut part_count = 0;
             for turn in &chunk.turns {
                 let Some(speaker) = &turn.speaker else {
@@ -279,6 +458,7 @@ impl Run {
             .collect();
         let mut paragraphs = Vec::new();
         for (part, chunk) in self.chunks.iter().enumerate() {
+            let Some(chunk) = chunk else { continue };
             if chunk.turns.is_empty() {
                 if !chunk.text.trim().is_empty() {
                     let text = chunk.text.trim();
@@ -435,7 +615,7 @@ pub fn run(
     settings: &TranscriptionSettings,
     context: String,
     key: &str,
-    progress: impl Fn(usize),
+    progress: impl Fn(Progress),
 ) -> Result<Transcript> {
     let context = context.trim();
     let client = Client::builder()
@@ -444,8 +624,8 @@ pub fn run(
         .timeout(Duration::from_secs(95))
         .redirect(redirect::Policy::none())
         .build()?;
-    process(path, settings, context, progress, |wav| {
-        upload(&client, key, settings, context, wav)
+    process(path, settings, context, progress, |format, audio| {
+        upload(&client, key, settings, context, format, audio)
     })
 }
 
@@ -453,8 +633,8 @@ fn process(
     path: &Path,
     settings: &TranscriptionSettings,
     context: &str,
-    progress: impl Fn(usize),
-    mut transcribe: impl FnMut(Vec<u8>) -> Result<Response>,
+    progress: impl Fn(Progress),
+    transcribe: impl Fn(AudioFormat, Vec<u8>) -> Result<Response> + Sync,
 ) -> Result<Transcript> {
     ensure!(
         context.chars().count() <= MAX_CONTEXT_CHARS,
@@ -467,9 +647,9 @@ fn process(
         "Enter a two-letter transcription language code in Setup, or leave it blank"
     );
 
-    let file = File::open(path).context("Couldn't open the recording")?;
-    let source = Source::from_metadata(&file.metadata()?)?;
-    let mut audio = AudioChunks::open(file)?;
+    let source =
+        Source::from_metadata(&fs::metadata(path).context("Couldn't open the recording")?)?;
+    let duration = crate::takes::mp3_duration(path, source.size);
     let sidecar = sidecar_path(path);
     let mut data = load(&sidecar, &source)?;
     ensure!(
@@ -483,12 +663,22 @@ fn process(
             && run.speaker_labels == settings.speaker_labels
     });
     if !resume {
+        let plan = if uses_azure(&settings.model) || settings.model == NEMOTRON_MODEL {
+            if duration.is_some_and(|seconds| seconds > WHOLE_RECORDING_SECONDS) {
+                RequestPlan::LongParts
+            } else {
+                RequestPlan::WholeRecording
+            }
+        } else {
+            RequestPlan::ShortParts
+        };
         data.pending = Some(Run {
             source,
             model: settings.model.clone(),
             language: language.clone(),
             context: context.to_owned(),
             speaker_labels: settings.speaker_labels,
+            plan,
             chunks: Vec::new(),
             cost: Some(0.0),
             names: BTreeMap::new(),
@@ -496,26 +686,51 @@ fn process(
         save(&sidecar, &data)?;
     }
 
-    let mut index = 0;
-    let mut offset = 0.0;
-    progress(data.pending.as_ref().unwrap().chunks.len());
-    while let Some((wav, duration)) = audio.next_chunk()? {
-        index += 1;
-        let start = offset;
-        offset += duration;
-        let pending = data.pending.as_mut().unwrap();
-        if index <= pending.chunks.len() {
-            continue;
+    let mut status = Progress {
+        saved_parts: data.pending.as_ref().unwrap().saved_parts(),
+        ..Progress::default()
+    };
+    let pending = data.pending.as_ref().unwrap();
+    if pending.plan == RequestPlan::WholeRecording && status.saved_parts == 0 {
+        let original_size = pending.source.size;
+        if let Some(mp3) = whole_mp3(path, original_size)? {
+            status.whole_recording = true;
+            progress(status);
+            match transcribe(AudioFormat::Mp3, mp3) {
+                Ok(response) => {
+                    data.pending.as_mut().unwrap().record(0, 0.0, response);
+                    save(&sidecar, &data)?;
+                    status.saved_parts = 1;
+                }
+                Err(error) if error.is::<PartRequired>() => {}
+                Err(error) => return Err(error).context("Couldn't transcribe the full recording"),
+            }
         }
-        let response =
-            transcribe(wav).with_context(|| format!("Couldn't transcribe audio part {index}"))?;
-        let cost = response.usage.as_ref().and_then(|usage| usage.cost);
-        pending.cost = pending.cost.zip(cost).map(|(total, cost)| total + cost);
-        pending.chunks.push(response.into_chunk(start));
-        save(&sidecar, &data)?;
-        progress(index);
+        if status.saved_parts == 0 {
+            data.pending.as_mut().unwrap().plan = RequestPlan::LongParts;
+            save(&sidecar, &data)?;
+        }
     }
-    ensure!(index > 0, "The recording contains no audio");
+
+    let plan = data.pending.as_ref().unwrap().plan;
+    if plan != RequestPlan::WholeRecording {
+        status.whole_recording = false;
+        let seconds = match plan {
+            RequestPlan::LongParts => LONG_PART_SECONDS,
+            _ => SHORT_PART_SECONDS,
+        };
+        status = transcribe_parts(
+            path,
+            &sidecar,
+            &mut data,
+            seconds,
+            status,
+            &progress,
+            &transcribe,
+        )?;
+    }
+    status.finishing = true;
+    progress(status);
     let pending = data.pending.take().unwrap();
     ensure!(
         pending.source == Source::from_metadata(&fs::metadata(path)?)?,
@@ -525,6 +740,87 @@ fn process(
     save(&sidecar, &data)?;
     write_markdown(path, data.completed.as_ref().unwrap())?;
     Ok(data.view(path, settings))
+}
+
+fn transcribe_parts(
+    path: &Path,
+    sidecar: &Path,
+    data: &mut Sidecar,
+    part_seconds: usize,
+    mut status: Progress,
+    progress: impl Fn(Progress),
+    transcribe: impl Fn(AudioFormat, Vec<u8>) -> Result<Response> + Sync,
+) -> Result<Progress> {
+    let mut audio = AudioChunks::open(File::open(path).context("Couldn't open the recording")?)?;
+    let mut index = 0;
+    let mut offset = 0.0;
+    progress(status);
+    loop {
+        let mut batch = Vec::with_capacity(CONCURRENT_PARTS);
+        while batch.len() < CONCURRENT_PARTS {
+            let Some((wav, duration)) = audio.next_chunk(part_seconds)? else {
+                break;
+            };
+            let part = AudioPart {
+                index,
+                offset,
+                duration,
+                wav,
+            };
+            index += 1;
+            offset += duration;
+            let pending = data.pending.as_ref().unwrap();
+            if pending.chunks.get(part.index).is_some_and(Option::is_some) {
+                status.saved_seconds += duration;
+                progress(status);
+            } else {
+                batch.push(part);
+            }
+        }
+        if batch.is_empty() {
+            break;
+        }
+        thread::scope(|scope| -> Result<()> {
+            let (sender, results) = mpsc::channel();
+            for part in batch {
+                let sender = sender.clone();
+                let transcribe = &transcribe;
+                scope.spawn(move || {
+                    let AudioPart {
+                        index,
+                        offset,
+                        duration,
+                        wav,
+                    } = part;
+                    let result = transcribe(AudioFormat::Wav, wav)
+                        .with_context(|| format!("Couldn't transcribe audio part {}", index + 1));
+                    let _ = sender.send((index, offset, duration, result));
+                });
+            }
+            drop(sender);
+            let mut failure = None;
+            for (index, offset, duration, result) in results {
+                match result {
+                    Ok(response) => {
+                        data.pending
+                            .as_mut()
+                            .unwrap()
+                            .record(index, offset, response);
+                        save(sidecar, data)?;
+                        status.saved_parts += 1;
+                        status.saved_seconds += duration;
+                        progress(status);
+                    }
+                    Err(error) => {
+                        failure.get_or_insert(error);
+                    }
+                }
+            }
+            failure.map_or(Ok(()), Err)
+        })?;
+    }
+    ensure!(index > 0, "The recording contains no audio");
+    Ok(status)
 }
 
 #[derive(Deserialize)]
@@ -584,23 +880,37 @@ struct Usage {
     cost: Option<f64>,
 }
 
-fn upload(
-    client: &Client,
-    key: &str,
+#[derive(Debug)]
+struct PartRequired(&'static str);
+
+impl std::fmt::Display for PartRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for PartRequired {}
+
+fn json_upload(
     settings: &TranscriptionSettings,
     context: &str,
-    wav: Vec<u8>,
-) -> Result<Response> {
-    let request = client.post(ENDPOINT).bearer_auth(key);
-    let request = if settings.model.starts_with("microsoft/mai-transcribe-2")
-        || settings.model == "microsoft/azure-llm-speech"
-    {
-        // Azure's fast-transcription API takes phrases and a nested diarization setting.
-        let phrases: Vec<_> = context
-            .split([',', '\n'])
-            .map(str::trim)
-            .filter(|phrase| !phrase.is_empty())
-            .collect();
+    format: AudioFormat,
+    audio: &[u8],
+) -> serde_json::Value {
+    let phrases: Vec<_> = context
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|phrase| !phrase.is_empty())
+        .collect();
+    let mut body = json!({
+        "model": settings.model,
+        "input_audio": {"data": STANDARD.encode(audio), "format": format.extension()},
+        "response_format": if settings.speaker_labels { "verbose_json" } else { "json" },
+    });
+    if !settings.language.is_empty() {
+        body["language"] = json!(settings.language);
+    }
+    if uses_azure(&settings.model) {
         let mut options = json!({});
         if settings.speaker_labels {
             options["diarization"] = json!({"enabled": true});
@@ -608,18 +918,36 @@ fn upload(
         if !phrases.is_empty() {
             options["phraseList"] = json!({"phrases": phrases});
         }
-        let mut body = json!({
-            "model": settings.model,
-            "input_audio": {"data": STANDARD.encode(wav), "format": "wav"},
-            "response_format": if settings.speaker_labels { "verbose_json" } else { "json" },
-            "provider": {"options": {"azure": options}},
-        });
-        if !settings.language.is_empty() {
-            body["language"] = json!(settings.language);
-        }
-        request.json(&body)
+        body["provider"] = json!({"options": {"azure": options}});
     } else {
-        let file = multipart::Part::bytes(wav)
+        // Morph advertises diarization and keyterms for Nemotron. Its other routes
+        // advertise timestamps only.
+        if settings.speaker_labels || !phrases.is_empty() {
+            body["provider"] = json!({"only": ["morph/nvfp4"]});
+        }
+        if settings.speaker_labels {
+            body["diarize"] = json!(true);
+        }
+        if !phrases.is_empty() {
+            body["keyterms"] = json!(phrases);
+        }
+    }
+    body
+}
+
+fn upload(
+    client: &Client,
+    key: &str,
+    settings: &TranscriptionSettings,
+    context: &str,
+    format: AudioFormat,
+    audio: Vec<u8>,
+) -> Result<Response> {
+    let request = client.post(ENDPOINT).bearer_auth(key);
+    let request = if uses_azure(&settings.model) || settings.model == NEMOTRON_MODEL {
+        request.json(&json_upload(settings, context, format, &audio))
+    } else {
+        let file = multipart::Part::bytes(audio)
             .file_name("recording.wav")
             .mime_str("audio/wav")?;
         let mut form = multipart::Form::new()
@@ -639,8 +967,8 @@ fn upload(
         request.multipart(form)
     };
     let response = request.send().map_err(|error| {
-        if error.is_timeout() {
-            anyhow::anyhow!("OpenRouter timed out. Try again to resume")
+        if error.is_timeout() && !error.is_connect() {
+            PartRequired("OpenRouter timed out. Try again to resume").into()
         } else {
             anyhow::anyhow!("Couldn't reach OpenRouter. Check your connection and try again")
         }
@@ -655,17 +983,105 @@ fn upload(
         StatusCode::PAYMENT_REQUIRED => {
             bail!("Check the credit balance or spending limit on your OpenRouter account")
         }
+        StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => {
+            Err(PartRequired("OpenRouter timed out. Try again to resume").into())
+        }
+        StatusCode::PAYLOAD_TOO_LARGE => {
+            Err(PartRequired("OpenRouter rejected the upload size").into())
+        }
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => {
+            Err(PartRequired("The provider rejected the audio format").into())
+        }
         StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY => {
+            if response.status() != StatusCode::NOT_FOUND
+                && response_indicates_audio_limit(response)
+            {
+                return Err(PartRequired(
+                    "The provider rejected the recording length, size or format",
+                )
+                .into());
+            }
             bail!("OpenRouter rejected the request. Check the model, language and context. Speaker detection requires a compatible model")
         }
         StatusCode::TOO_MANY_REQUESTS => {
             bail!("OpenRouter rate limited the request. Try again shortly to resume")
         }
-        status => bail!(
-            "OpenRouter returned HTTP {}. Try again to resume",
-            status.as_u16()
-        ),
+        status => {
+            if status.as_u16() == 524
+                || (status.is_server_error() && response_indicates_audio_limit(response))
+            {
+                return Err(PartRequired(
+                    "OpenRouter could not process the recording in one request",
+                )
+                .into());
+            }
+            bail!(
+                "OpenRouter returned HTTP {}. Try again to resume",
+                status.as_u16()
+            )
+        }
     }
+}
+
+fn response_indicates_audio_limit(response: reqwest::blocking::Response) -> bool {
+    let mut body = Vec::new();
+    if response.take(64 * 1024).read_to_end(&mut body).is_err() {
+        return false;
+    }
+    let body = String::from_utf8_lossy(&body).to_ascii_lowercase();
+    [
+        "audio too long",
+        "audio is too long",
+        "maximum audio duration",
+        "max audio duration",
+        "audio duration exceeds",
+        "file too large",
+        "file is too large",
+        "payload too large",
+        "unsupported audio format",
+        "invalid audio format",
+        "context_length_exceeded",
+        "processing timed out",
+        "provider timed out",
+        "upstream timeout",
+    ]
+    .iter()
+    .any(|pattern| body.contains(pattern))
+}
+
+fn whole_mp3(path: &Path, original_size: u64) -> Result<Option<Vec<u8>>> {
+    if original_size <= MAX_INLINE_AUDIO {
+        let mut bytes = Vec::new();
+        File::open(path)?
+            .take(MAX_INLINE_AUDIO + 1)
+            .read_to_end(&mut bytes)?;
+        return Ok((bytes.len() as u64 <= MAX_INLINE_AUDIO).then_some(bytes));
+    }
+
+    let scratch = tempfile::tempdir().context("Couldn't prepare a temporary upload copy")?;
+    let mut audio = AudioChunks::open(File::open(path)?)?;
+    let mut encoder =
+        Mp3Encoder::create_speech_copy(&scratch.path().join("recording.mp3"), audio.rate)?;
+    let mut seconds = 0.0;
+    let mut samples = Vec::with_capacity(4096);
+    while let Some((wav, duration)) = audio.next_chunk(SHORT_PART_SECONDS)? {
+        seconds += duration;
+        if seconds > WHOLE_RECORDING_SECONDS {
+            return Ok(None);
+        }
+        let mut pcm = hound::WavReader::new(Cursor::new(wav))?;
+        for sample in pcm.samples::<i16>() {
+            samples.push(f32::from(sample?) / 32768.0);
+            if samples.len() == 4096 {
+                encoder.encode(&samples)?;
+                samples.clear();
+            }
+        }
+    }
+    ensure!(seconds > 0.0, "The recording contains no audio");
+    encoder.encode(&samples)?;
+    let bytes = fs::read(encoder.finish()?)?;
+    Ok((bytes.len() as u64 <= MAX_INLINE_AUDIO).then_some(bytes))
 }
 
 struct AudioChunks {
@@ -717,7 +1133,7 @@ impl AudioChunks {
         })
     }
 
-    fn next_chunk(&mut self) -> Result<Option<(Vec<u8>, f64)>> {
+    fn next_chunk(&mut self, part_seconds: usize) -> Result<Option<(Vec<u8>, f64)>> {
         let mut wav = Cursor::new(Vec::new());
         // Diarization operates on a single stream. Downmix only the upload copy.
         let mut writer = hound::WavWriter::new(
@@ -769,8 +1185,8 @@ impl AudioChunks {
             }
             frames += frame_count;
             quiet_frames = if quiet { quiet_frames + frame_count } else { 0 };
-            if frames >= rate * CHUNK_SECONDS
-                || (frames >= rate * (CHUNK_SECONDS - PAUSE_WINDOW_SECONDS)
+            if frames >= rate * part_seconds
+                || (frames >= rate * (part_seconds - PAUSE_WINDOW_SECONDS)
                     && quiet_frames >= rate / 5)
             {
                 break;

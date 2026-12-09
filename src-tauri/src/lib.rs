@@ -373,7 +373,7 @@ async fn transcribe_take(
     app: AppHandle,
     path: PathBuf,
     context: String,
-    progress: tauri::ipc::Channel<usize>,
+    progress: tauri::ipc::Channel<transcription::Progress>,
 ) -> CmdResult<transcription::Transcript> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();

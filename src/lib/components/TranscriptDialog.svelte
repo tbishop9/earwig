@@ -4,26 +4,50 @@
   import { engine, type SpeakerSample, type Transcript } from "../engine";
   import { formatElapsed } from "../format";
   import { app } from "../stores.svelte";
+  import TranscriptionProgress from "./TranscriptionProgress.svelte";
 
   let dialog: HTMLDialogElement;
   let player: HTMLAudioElement | undefined = $state();
   let data = $state<Transcript | null>(null);
   let context = $state("");
   let names = $state<Record<string, string>>({});
+  let labelNames = $state<Record<string, string>>({});
   let error = $state("");
   let hasKey = $state<boolean | null>(null);
   let loading = $state(false);
   let saving = $state(false);
-  let savedChunks = $state(0);
   let activeSample = $state<SpeakerSample | null>(null);
   let loadVersion = 0;
 
   const take = $derived(app.transcriptTake);
   const settings = $derived(app.settings?.transcription);
   const working = $derived(app.transcribingPath !== null && app.transcribingPath === take?.path);
-  const azure = $derived(settings?.model.startsWith("microsoft/mai-transcribe-2") || settings?.model === "microsoft/azure-llm-speech");
+  const vocabularyHints = $derived(settings?.model.startsWith("microsoft/mai-transcribe-2") || settings?.model === "microsoft/azure-llm-speech" || settings?.model === "nvidia/nemotron-3.5-transcribe");
   const multipleParts = $derived((data?.speakers.at(-1)?.part ?? 0) > 1);
   const editedNames = $derived(data?.speakers.some((speaker) => names[speaker.id]?.trim() !== speaker.name) ?? false);
+  const byPart = $derived.by(() => {
+    const parts = new Map<number, SpeakerSample[]>();
+    for (const speaker of data?.speakers ?? []) {
+      const samples = parts.get(speaker.part) ?? [];
+      samples.push(speaker);
+      parts.set(speaker.part, samples);
+    }
+    return [...parts];
+  });
+  const byLabel = $derived.by(() => {
+    const labels = new Map<string, SpeakerSample>();
+    for (const speaker of data?.speakers ?? []) {
+      if (!labels.has(speaker.label)) labels.set(speaker.label, speaker);
+    }
+    return [...labels.values()];
+  });
+  const nameOptions = $derived([...new Set([
+    ...Object.values(labelNames),
+    ...Object.values(names),
+    ...(data?.speakers.map((speaker) => speaker.name) ?? []),
+  ].map((name) => name.trim()).filter(Boolean))]);
+  const hasBulkNames = $derived(Object.values(labelNames).some((name) => name.trim()));
+  const assignedCount = $derived(data?.speakers.filter((speaker) => names[speaker.id]?.trim()).length ?? 0);
 
   $effect(() => {
     const path = take?.path;
@@ -36,6 +60,18 @@
     data = result;
     context = result.context;
     names = Object.fromEntries(result.speakers.map((speaker) => [speaker.id, speaker.name]));
+    labelNames = {};
+  }
+
+  function applyNamesToAllParts() {
+    for (const speaker of data?.speakers ?? []) {
+      const name = labelNames[speaker.label]?.trim();
+      if (name) names[speaker.id] = name;
+    }
+  }
+
+  function swapNames(first: SpeakerSample, second: SpeakerSample) {
+    [names[first.id], names[second.id]] = [names[second.id], names[first.id]];
   }
 
   async function load(path: string) {
@@ -72,10 +108,12 @@
     const { path } = take;
     stopSample();
     error = "";
-    savedChunks = 0;
+    app.transcriptionProgress = null;
     app.transcribingPath = path;
     try {
-      const result = await engine.transcribeTake(path, context, (count) => (savedChunks = count));
+      const result = await engine.transcribeTake(path, context, (status) => {
+        if (app.transcribingPath === path) app.transcriptionProgress = status;
+      });
       if (take?.path === path) {
         ++loadVersion;
         loading = false;
@@ -95,6 +133,7 @@
       }
     } finally {
       app.transcribingPath = null;
+      app.transcriptionProgress = null;
       void app.loadTakes();
     }
   }
@@ -165,10 +204,16 @@
           <h2 id="transcript-title" class="text-base font-bold">Recording transcript</h2>
           <p class="truncate text-[12px] text-muted" title={take.name}>{take.name}</p>
         </div>
-        <button class="btn" onclick={close}>Close</button>
+        <button class="btn shrink-0" onclick={close}>{working ? "Run in background" : "Close"}</button>
       </header>
 
       <div class="flex min-h-0 flex-col gap-4 overflow-y-auto px-4 py-3">
+        {#if working}
+          <div class="flex flex-col gap-2 rounded-lg border border-line bg-bg p-3">
+            <TranscriptionProgress status={app.transcriptionProgress} duration={take.duration} />
+            <p class="text-[11px] text-muted">You can close this dialog. Keep Earwig running and follow progress in Recordings.</p>
+          </div>
+        {/if}
         {#if loading}
           <p class="text-[12px] text-muted" role="status">Loading transcript…</p>
         {/if}
@@ -181,24 +226,20 @@
                 class="field w-full resize-y font-normal"
                 rows="3"
                 maxlength="6000"
-                placeholder={azure ? "Jim, Priya, Metroid Electrical, KPISys" : "Project handover with Jim and Priya. Expected spellings include KPISys."}
+                placeholder={vocabularyHints ? "Jim, Priya, Metroid Electrical, KPISys" : "Project handover with Jim and Priya. Expected spellings include KPISys."}
                 disabled={working}
                 bind:value={context}
               ></textarea>
             </label>
             <p class="text-[11px] text-muted">
-              {azure ? "Enter names and terms separated by commas or new lines. Assign names to detected speakers after transcription." : "Add speaker names, project terms, and other context for the model."}
+              {vocabularyHints ? "Enter names and terms separated by commas or new lines. Assign names to detected speakers after transcription." : "Add speaker names, project terms, and other context for the model."}
             </p>
-            {#if working}
-              <p class="text-[12px] text-copper" role="status">
-                {savedChunks ? `Transcribing · ${savedChunks} audio ${savedChunks === 1 ? "part" : "parts"} saved` : "Preparing and transcribing audio…"}
-              </p>
-            {:else if hasKey === false}
+            {#if !working && hasKey === false}
               <div class="flex items-center justify-between gap-2">
                 <p class="text-[11px] text-muted">Add an OpenRouter API key to transcribe.</p>
                 <button class="btn shrink-0" type="button" onclick={openSetup}>Open Setup</button>
               </div>
-            {:else}
+            {:else if !working}
               <div class="flex items-center justify-between gap-2">
                 <p class="text-[11px] text-muted">Sends this recording to OpenRouter.</p>
                 <button class="btn shrink-0 !border-copper disabled:opacity-50" type="submit" disabled={!hasKey || app.transcribingPath !== null || saving}>
@@ -212,7 +253,6 @@
           {#if data.speakers.length}
             <section class="flex flex-col gap-2 border-t border-line pt-3" aria-labelledby="speaker-title">
               <h3 id="speaker-title" class="text-[13px] font-bold">Speaker names</h3>
-              {#if multipleParts}<p class="text-[11px] text-muted">Speaker labels are detected per audio part. Use the same name wherever you hear the same person.</p>{/if}
               <audio
                 bind:this={player}
                 src={convertFileSrc(take.path)}
@@ -221,17 +261,60 @@
                 onended={stopSample}
                 class="hidden"
               ></audio>
-              {#each data.speakers as speaker (speaker.id)}
-                <div class="flex items-end gap-2">
-                  <label class="flex min-w-0 flex-1 flex-col gap-1 text-[11px] text-muted">
-                    {multipleParts ? `Part ${speaker.part} · ` : ""}{speaker.label}
-                    <input class="field w-full" bind:value={names[speaker.id]} maxlength="80" placeholder="Enter name" disabled={working || saving} />
-                  </label>
-                  <button class="btn shrink-0" title={speaker.text} onclick={() => playSample(speaker)}>
-                    {activeSample?.id === speaker.id ? "Pause" : `Play ${formatElapsed(speaker.start)}`}
-                  </button>
+              {#if multipleParts}
+                <p class="text-[11px] text-muted">Enter each name once and apply it to matching speaker labels. Labels can switch between parts. Listen and correct assignments below.</p>
+                {#each byLabel as speaker (speaker.label)}
+                  <div class="flex items-end gap-2">
+                    <label class="flex min-w-0 flex-1 flex-col gap-1 text-[11px] text-muted">
+                      {speaker.label}
+                      <input class="field w-full" bind:value={labelNames[speaker.label]} maxlength="80" placeholder="Enter name" disabled={working || saving} />
+                    </label>
+                    <button class="btn shrink-0" title={speaker.text} onclick={() => playSample(speaker)}>
+                      {activeSample?.id === speaker.id ? "Pause" : `Play ${formatElapsed(speaker.start)}`}
+                    </button>
+                  </div>
+                {/each}
+                <div class="flex items-center justify-between gap-2">
+                  <p class="text-[11px] text-muted" role="status">{assignedCount} of {data.speakers.length} speaker labels named</p>
+                  <button class="btn shrink-0 disabled:opacity-50" disabled={working || saving || !hasBulkNames} onclick={applyNamesToAllParts}>Apply to all parts</button>
                 </div>
-              {/each}
+                <details class="rounded-lg border border-line px-3 py-2">
+                  <summary class="cursor-pointer text-[12px] font-semibold">Review speaker assignments by part</summary>
+                  {#each byPart as [part, speakers] (part)}
+                    <div class="mt-2 flex flex-col gap-1.5 border-t border-line py-2">
+                      <div class="flex items-center justify-between gap-2">
+                        <p class="text-[11px] font-semibold text-muted">Part {part}</p>
+                        {#if speakers.length === 2}
+                          <button class="btn disabled:opacity-50" disabled={working || saving || names[speakers[0].id] === names[speakers[1].id]} onclick={() => swapNames(speakers[0], speakers[1])}>Swap names</button>
+                        {/if}
+                      </div>
+                      {#each speakers as speaker (speaker.id)}
+                        <div class="flex items-center gap-2">
+                          <select class="field min-w-0 flex-1" aria-label={`Part ${part}, ${speaker.label}`} bind:value={names[speaker.id]} disabled={working || saving}>
+                            <option value="">{speaker.label} (unnamed)</option>
+                            {#each nameOptions as name (name)}<option value={name}>{name}</option>{/each}
+                          </select>
+                          <button class="btn shrink-0" title={speaker.text} onclick={() => playSample(speaker)}>
+                            {activeSample?.id === speaker.id ? "Pause" : `Play ${formatElapsed(speaker.start)}`}
+                          </button>
+                        </div>
+                      {/each}
+                    </div>
+                  {/each}
+                </details>
+              {:else}
+                {#each data.speakers as speaker (speaker.id)}
+                  <div class="flex items-end gap-2">
+                    <label class="flex min-w-0 flex-1 flex-col gap-1 text-[11px] text-muted">
+                      {speaker.label}
+                      <input class="field w-full" bind:value={names[speaker.id]} maxlength="80" placeholder="Enter name" disabled={working || saving} />
+                    </label>
+                    <button class="btn shrink-0" title={speaker.text} onclick={() => playSample(speaker)}>
+                      {activeSample?.id === speaker.id ? "Pause" : `Play ${formatElapsed(speaker.start)}`}
+                    </button>
+                  </div>
+                {/each}
+              {/if}
               <button class="btn self-end disabled:opacity-50" disabled={working || saving || (!editedNames && !!data.markdownPath)} onclick={saveNames}>Save speaker names</button>
             </section>
           {/if}

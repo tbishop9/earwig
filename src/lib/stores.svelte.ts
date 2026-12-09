@@ -12,6 +12,7 @@ import {
   type SessionStatus,
   type Settings,
   type Take,
+  type TranscriptionProgress,
 } from "./engine";
 
 export type Tab = "takes" | "setup" | "log";
@@ -43,6 +44,7 @@ class AppStore {
   takes = $state<Take[]>([]);
   transcriptTake = $state<Take | null>(null);
   transcribingPath = $state<string | null>(null);
+  transcriptionProgress = $state<TranscriptionProgress | null>(null);
   orphans = $state<Orphan[]>([]);
   logs = $state<LogLine[]>([]);
   toasts = $state<Toast[]>([]);

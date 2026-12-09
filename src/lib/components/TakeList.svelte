@@ -4,6 +4,7 @@
   import { engine, type Take } from "../engine";
   import { formatBytes, formatDuration, formatWhen } from "../format";
   import { app } from "../stores.svelte";
+  import TranscriptionProgress from "./TranscriptionProgress.svelte";
 
   let playing = $state<string | null>(null);
   let renaming = $state<string | null>(null);
@@ -132,6 +133,9 @@
           <p class="font-mono text-[10px] text-muted">
             {formatWhen(t.modified)} · {formatDuration(t.duration)} · {formatBytes(t.size)}
           </p>
+          {#if app.transcribingPath === t.path}
+            <TranscriptionProgress status={app.transcriptionProgress} duration={t.duration} compact />
+          {/if}
         </div>
         <div class="flex shrink-0 gap-0.5 opacity-60 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
           <button

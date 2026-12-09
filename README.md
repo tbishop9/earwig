@@ -22,9 +22,13 @@ Settings and logs live in `%LOCALAPPDATA%\Earwig` (`settings.json`, `logs\`, and
 
 Add your OpenRouter API key under **Setup → Transcription**. Earwig stores the key in Windows Credential Manager. You can change the model, language, default recording context, and speaker detection there.
 
-Select **Transcribe…** on a saved recording, then add any names or terms you expect to hear. The default model, MAI-Transcribe 2.5, uses comma-separated or line-separated terms as spelling hints. Earwig sends free-text context as a prompt for other models that support prompting.
+Select **Transcribe…** on a saved recording, then add any names or terms you expect to hear. Nemotron 3.5 Transcribe and MAI-Transcribe 2.5 use comma-separated or line-separated terms as spelling hints. Earwig sends free-text context as a prompt for other models that support prompting.
 
-Play the detected speaker samples and save the names to label the turns. Speaker labels are local to each audio part, so you can assign the same name in multiple parts. Earwig saves `recording.transcript.md` next to `recording.mp3` and keeps `recording.mp3.transcript.json` for context, names, and retry progress.
+With Nemotron 3.5 Transcribe (the default for new setups) or MAI-Transcribe 2.5, Earwig tries a full MP3 upload for recordings up to an hour. It creates a smaller temporary MP3 when needed. If OpenRouter rejects the size, duration, or format, or the request times out, Earwig uses parts of up to three minutes. Whole-recording results let you name each detected speaker once.
+
+Choose **Run in background** to close the transcript dialog and follow progress in Recordings. Keep Earwig running until the transcript is saved. If a request fails, retry with the same settings and context to reuse saved audio parts.
+
+Enter speaker names once, then choose **Apply to all parts** for a longer recording. Labels can switch between parts, so use **Review speaker assignments by part** to listen and correct the mapping before saving. Earwig writes `recording.transcript.md` next to `recording.mp3` and keeps `recording.mp3.transcript.json` for context, names, and retry progress.
 
 ## How it works
 

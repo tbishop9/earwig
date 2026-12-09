@@ -73,8 +73,12 @@
 <form class="flex flex-col gap-2.5" onsubmit={saveSettings}>
   <label class="flex flex-col gap-1 text-[12px] text-muted">
     Transcription model
-    <input class="field w-full font-mono" bind:value={settings.model} spellcheck="false" autocomplete="off" required disabled={savingSettings} />
+    <input class="field w-full font-mono" list="transcription-models" bind:value={settings.model} spellcheck="false" autocomplete="off" required disabled={savingSettings} />
   </label>
+  <datalist id="transcription-models">
+    <option value="nvidia/nemotron-3.5-transcribe">Nemotron 3.5 Transcribe</option>
+    <option value="microsoft/mai-transcribe-2.5">MAI-Transcribe 2.5</option>
+  </datalist>
   <label class="flex flex-col gap-1 text-[12px] text-muted">
     Language code
     <input class="field w-full" bind:value={settings.language} placeholder="Auto-detect (or enter en, fr, …)" maxlength="2" disabled={savingSettings} />
@@ -85,7 +89,7 @@
   </label>
   <label class="flex items-start gap-2.5 text-[12px]">
     <input type="checkbox" class="mt-0.5 accent-copper" bind:checked={settings.speakerLabels} disabled={savingSettings} />
-    <span>Detect speaker turns <small class="block text-[11px] text-muted">Requires a model with speaker detection, such as MAI-Transcribe 2.5.</small></span>
+    <span>Detect speaker turns <small class="block text-[11px] text-muted">Supported by Nemotron 3.5 Transcribe and MAI-Transcribe 2.5.</small></span>
   </label>
   {#if settingsError}<p role="alert" class="selectable text-[12px] text-rec">{settingsError}</p>{/if}
   <button class="btn self-end disabled:opacity-50" type="submit" disabled={savingSettings}>Save transcription settings</button>

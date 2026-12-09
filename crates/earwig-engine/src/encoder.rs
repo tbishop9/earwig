@@ -34,6 +34,27 @@ fn lame_err(what: &str, code: i32) -> io::Error {
 impl Mp3Encoder {
     /// Create an encoder writing to `<target>.partial`.
     pub fn create(target: &Path, rate: u32, channels: u16, vbr_quality: f32) -> io::Result<Self> {
+        Self::create_with(target, rate, rate, channels, |gfp| unsafe {
+            lame::lame_set_VBR(gfp, lame::vbr_mode::vbr_mtrh);
+            lame::lame_set_VBR_quality(gfp, vbr_quality);
+        })
+    }
+
+    /// Encode a size-bounded mono speech copy while resampling to 24 kHz.
+    pub fn create_speech_copy(target: &Path, input_rate: u32) -> io::Result<Self> {
+        Self::create_with(target, input_rate, 24_000, 1, |gfp| unsafe {
+            lame::lame_set_VBR(gfp, lame::vbr_mode::vbr_off);
+            lame::lame_set_brate(gfp, 40);
+        })
+    }
+
+    fn create_with(
+        target: &Path,
+        input_rate: u32,
+        output_rate: u32,
+        channels: u16,
+        configure_rate: impl FnOnce(*mut lame::lame_global_flags),
+    ) -> io::Result<Self> {
         let partial = partial_path(target);
         let file = OpenOptions::new().create(true).write(true).truncate(true).open(&partial)?;
         unsafe {
@@ -41,12 +62,11 @@ impl Mp3Encoder {
             if gfp.is_null() {
                 return Err(io::Error::other("lame_init failed"));
             }
-            lame::lame_set_in_samplerate(gfp, rate as i32);
-            lame::lame_set_out_samplerate(gfp, rate as i32);
+            lame::lame_set_in_samplerate(gfp, input_rate as i32);
+            lame::lame_set_out_samplerate(gfp, output_rate as i32);
             lame::lame_set_num_channels(gfp, channels as i32);
             lame::lame_set_mode(gfp, if channels == 1 { lame::MPEG_mode::MONO } else { lame::MPEG_mode::JOINT_STEREO });
-            lame::lame_set_VBR(gfp, lame::vbr_mode::vbr_mtrh);
-            lame::lame_set_VBR_quality(gfp, vbr_quality);
+            configure_rate(gfp);
             lame::lame_set_quality(gfp, 3);
             lame::lame_set_bWriteVbrTag(gfp, 1);
             let rc = lame::lame_init_params(gfp);
@@ -77,13 +97,25 @@ impl Mp3Encoder {
         let cap = frames * 5 / 4 + 7200;
         self.buf.resize(cap, 0);
         let n = unsafe {
-            lame::lame_encode_buffer_interleaved_ieee_float(
-                self.gfp,
-                interleaved.as_ptr(),
-                frames as i32,
-                self.buf.as_mut_ptr(),
-                cap as i32,
-            )
+            if self.channels == 1 {
+                // The interleaved API uses a two-sample stride, even for mono input.
+                lame::lame_encode_buffer_ieee_float(
+                    self.gfp,
+                    interleaved.as_ptr(),
+                    interleaved.as_ptr(),
+                    frames as i32,
+                    self.buf.as_mut_ptr(),
+                    cap as i32,
+                )
+            } else {
+                lame::lame_encode_buffer_interleaved_ieee_float(
+                    self.gfp,
+                    interleaved.as_ptr(),
+                    frames as i32,
+                    self.buf.as_mut_ptr(),
+                    cap as i32,
+                )
+            }
         };
         if n < 0 {
             return Err(lame_err("encode", n));

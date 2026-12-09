@@ -49,7 +49,7 @@ pub struct TranscriptionSettings {
 impl Default for TranscriptionSettings {
     fn default() -> Self {
         Self {
-            model: "microsoft/mai-transcribe-2.5".into(),
+            model: crate::transcription::NEMOTRON_MODEL.into(),
             language: String::new(),
             default_context: String::new(),
             speaker_labels: true,
