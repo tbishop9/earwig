@@ -74,7 +74,7 @@ class AppStore {
         this.status = t.status;
         if (t.status) this.micMuted = t.status.micMuted;
       }),
-      events.devices(() => this.debouncedDevices()),
+      events.devices(() => this.loadDevices()),
       events.takeSaved((t) => {
         this.lastSaved = t.path;
         const name = t.path.split(/[\\/]/).pop();
@@ -124,17 +124,15 @@ class AppStore {
     if (i >= 0) this.toasts.splice(i, 1);
   }
 
-  private devTimer: ReturnType<typeof setTimeout> | undefined;
-  private debouncedDevices() {
-    clearTimeout(this.devTimer);
-    this.devTimer = setTimeout(() => this.loadDevices(), 400);
-  }
+  private deviceRequest = 0;
 
   async loadDevices() {
+    const request = ++this.deviceRequest;
     try {
-      this.devices = await engine.devices();
+      const devices = await engine.devices();
+      if (request === this.deviceRequest) this.devices = devices;
     } catch (e) {
-      this.toast("error", `Couldn't list devices: ${e}`);
+      if (request === this.deviceRequest) this.toast("error", `Couldn't list devices: ${e}`);
     }
   }
   async loadTakes() {

@@ -80,7 +80,7 @@
   ];
 </script>
 
-<svelte:window onkeydown={onKey} oncontextmenu={(e) => import.meta.env.PROD && e.preventDefault()} />
+<svelte:window onfocus={() => ready && app.loadDevices()} onkeydown={onKey} oncontextmenu={(e) => import.meta.env.PROD && e.preventDefault()} />
 
 <div class="flex h-full flex-col">
   <!-- Header -->

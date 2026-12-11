@@ -78,7 +78,7 @@ pub enum SourceStatus {
     /// Not recording this source.
     Off,
     Ok,
-    /// Open but no packets lately.
+    /// Waiting for a default device or for audio packets.
     Waiting,
     /// Device went away; recording silence on this source.
     Lost,
@@ -114,7 +114,6 @@ struct Live {
     keepalive: Option<Box<dyn RunningStream>>,
     shared: Arc<SourceShared>,
     lost_logged: bool,
-    last_retry: Instant,
 }
 
 impl Live {
@@ -160,6 +159,7 @@ pub struct Session {
     mixer: Option<JoinHandle<()>>,
     writer: Option<JoinHandle<io::Result<PathBuf>>>,
     supervisor: Option<JoinHandle<()>>,
+    follow_default: (bool, bool),
 }
 
 fn open_source(
@@ -185,7 +185,7 @@ fn open_source(
     let stream = pending.start(sink)?;
     info!(?kind, id, rate = fmt.rate, channels = fmt.channels, "source opened");
     Ok((
-        Live { device_id: id.to_string(), stream, keepalive, shared, lost_logged: false, last_retry: Instant::now() },
+        Live { device_id: id.to_string(), stream, keepalive, shared, lost_logged: false },
         feed,
     ))
 }
@@ -281,17 +281,25 @@ impl Session {
                 .name("earwig-mixer".into())
                 .spawn(move || mixer_thread(core, backend, shared, block_tx, cmd_rx))?
         };
+        let follow_default = (cfg.follow_default_mic, cfg.follow_default_system);
         let supervisor = {
             let shared = shared.clone();
             let backend = backend.clone();
-            let follow = (cfg.follow_default_mic, cfg.follow_default_system);
             std::thread::Builder::new()
                 .name("earwig-supervisor".into())
-                .spawn(move || supervisor_thread(backend, shared, cmd_tx, follow))?
+                .spawn(move || supervisor_thread(backend, shared, cmd_tx, follow_default))?
         };
 
         info!(path = %output_path.display(), "recording started");
-        Ok(Session { backend, shared, output_path, mixer: Some(mixer), writer: Some(writer), supervisor: Some(supervisor) })
+        Ok(Session {
+            backend,
+            shared,
+            output_path,
+            mixer: Some(mixer),
+            writer: Some(writer),
+            supervisor: Some(supervisor),
+            follow_default,
+        })
     }
 
     pub fn control(&self) -> &MixControl {
@@ -309,7 +317,8 @@ impl Session {
     pub fn status(&self) -> SessionStatus {
         let now = self.backend.now();
         let lives = self.shared.lives.lock().unwrap();
-        let st = |l: &Option<Live>| match l {
+        let st = |l: &Option<Live>, follow_default| match l {
+            None if follow_default => SourceStatus::Waiting,
             None => SourceStatus::Off,
             Some(l) if l.shared.lost.load(Ordering::Relaxed) => SourceStatus::Lost,
             Some(l) => {
@@ -322,8 +331,8 @@ impl Session {
             elapsed: self.shared.recorded_frames.load(Ordering::Relaxed) as f64 / OUTPUT_RATE as f64,
             paused: c.paused.load(Ordering::Relaxed),
             mic_muted: c.mic_muted.load(Ordering::Relaxed),
-            mic: st(&lives.mic),
-            system: st(&lives.sys),
+            mic: st(&lives.mic, self.follow_default.0),
+            system: st(&lives.sys, self.follow_default.1),
             mic_device: lives.mic.as_ref().map(|l| l.device_id.clone()),
             system_device: lives.sys.as_ref().map(|l| l.device_id.clone()),
             output_path: self.output_path.clone(),
@@ -475,40 +484,60 @@ fn supervisor_thread(
     follow: (bool, bool),
 ) {
     const RETRY: Duration = Duration::from_secs(2);
+    let (device_changed, changes) = bounded(1);
+    let change_signal = device_changed.clone();
+    // Keep checking on a timer if notifications are unavailable or a driver misses one.
+    let _watch = match backend.watch(Box::new(move |_| {
+        let _ = change_signal.try_send(());
+    })) {
+        Ok(watch) => Some(watch),
+        Err(e) => {
+            warn!("recording device notifications unavailable: {e:#}");
+            None
+        }
+    };
     let mut last_default_check = Instant::now();
+    let mut sources = [(DeviceKind::Capture, follow.0, None), (DeviceKind::Render, follow.1, None)];
     while !shared.quit.load(Ordering::Acquire) {
-        std::thread::sleep(Duration::from_millis(250));
-        let check_defaults = last_default_check.elapsed() >= Duration::from_secs(1);
+        let notified = changes.recv_timeout(Duration::from_millis(250)).is_ok();
+        if shared.quit.load(Ordering::Acquire) {
+            break;
+        }
+        let check_defaults = notified || last_default_check.elapsed() >= Duration::from_secs(1);
         if check_defaults {
             last_default_check = Instant::now();
         }
-        for (kind, follow) in [(DeviceKind::Capture, follow.0), (DeviceKind::Render, follow.1)] {
-            let (current, lost, due) = {
+        for (kind, follow, last_failure) in &mut sources {
+            let (kind, follow) = (*kind, *follow);
+            let (current, lost) = {
                 let mut lives = shared.lives.lock().unwrap();
-                let Some(live) = lives.get(kind).as_mut() else { continue };
-                let lost = live.shared.lost.load(Ordering::Relaxed);
-                if lost && !live.lost_logged {
-                    live.lost_logged = true;
-                    warn!(?kind, device = %live.device_id, "device lost; recording silence on this source");
+                match lives.get(kind).as_mut() {
+                    Some(live) => {
+                        let lost = live.shared.lost.load(Ordering::Relaxed);
+                        if lost && !live.lost_logged {
+                            live.lost_logged = true;
+                            warn!(?kind, device = %live.device_id, "device lost; recording silence on this source");
+                        }
+                        (Some(live.device_id.clone()), lost)
+                    }
+                    None => (None, false),
                 }
-                (live.device_id.clone(), lost, live.last_retry.elapsed() >= RETRY)
             };
-            let target = if follow && (check_defaults || lost) {
-                match backend.default_device(kind) {
-                    Ok(Some(d)) => d,
-                    _ => continue,
-                }
+            let target = if follow && check_defaults {
+                backend.default_device(kind).ok().flatten()
+            } else if follow {
+                continue;
             } else if lost {
                 current.clone() // e.g. USB mic re-plugged keeps its endpoint id
             } else {
-                continue;
+                None
             };
-            let switch_default = follow && target != current;
-            if !((switch_default || lost) && due) {
+            let Some(target) = target else { continue };
+            if !lost && current.as_deref() == Some(target.as_str()) {
                 continue;
             }
-            if let Some(l) = shared.lives.lock().unwrap().get(kind).as_mut() {
-                l.last_retry = Instant::now();
+            if last_failure.as_ref().is_some_and(|(id, at): &(String, Instant)| id == &target && at.elapsed() < RETRY) {
+                continue;
             }
             match open_source(&*backend, kind, &target) {
                 Ok((live, feed)) => {
@@ -519,9 +548,13 @@ fn supervisor_thread(
                     if let Some(mut old) = old {
                         old.stop();
                     }
+                    *last_failure = None;
                     info!(?kind, device = %target, "source re-opened");
                 }
-                Err(e) => warn!(?kind, device = %target, "couldn't open device: {e:#}"),
+                Err(e) => {
+                    warn!(?kind, device = %target, "couldn't open device: {e:#}");
+                    *last_failure = Some((target, Instant::now()));
+                }
             }
         }
     }
@@ -642,5 +675,106 @@ impl Recorder {
 
     pub fn meters(&self) -> MeterReading {
         self.inner.lock().unwrap().session.as_ref().map(|s| s.meters()).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{DeviceCallback, DeviceEvent, DeviceInfo, PendingCapture, StreamFormat};
+    use crate::source::SourceSink;
+
+    struct TestBackend {
+        start: Instant,
+        output: Mutex<Option<String>>,
+        device_callback: Mutex<Option<DeviceCallback>>,
+    }
+
+    impl Backend for TestBackend {
+        fn devices(&self) -> anyhow::Result<Vec<DeviceInfo>> {
+            Ok(Vec::new())
+        }
+
+        fn default_device(&self, kind: DeviceKind) -> anyhow::Result<Option<String>> {
+            Ok(match kind {
+                DeviceKind::Capture => Some("mic".into()),
+                DeviceKind::Render => self.output.lock().unwrap().clone(),
+            })
+        }
+
+        fn now(&self) -> i64 {
+            (self.start.elapsed().as_nanos() / 100) as i64
+        }
+
+        fn open_capture(&self, _: DeviceKind, _: &str) -> anyhow::Result<Box<dyn PendingCapture>> {
+            Ok(Box::new(TestStream))
+        }
+
+        fn open_keepalive(&self, _: &str) -> anyhow::Result<Box<dyn RunningStream>> {
+            Ok(Box::new(TestStream))
+        }
+
+        fn watch(&self, callback: DeviceCallback) -> anyhow::Result<Box<dyn Send>> {
+            *self.device_callback.lock().unwrap() = Some(callback);
+            Ok(Box::new(()))
+        }
+    }
+
+    struct TestStream;
+
+    impl PendingCapture for TestStream {
+        fn format(&self) -> StreamFormat {
+            StreamFormat { rate: OUTPUT_RATE, channels: 1 }
+        }
+
+        fn start(self: Box<Self>, _: SourceSink) -> anyhow::Result<Box<dyn RunningStream>> {
+            Ok(self)
+        }
+    }
+
+    impl RunningStream for TestStream {
+        fn stop(&mut self) {}
+    }
+
+    #[test]
+    fn follows_default_output_connected_after_recording_starts() {
+        let backend = Arc::new(TestBackend {
+            start: Instant::now(),
+            output: Mutex::new(None),
+            device_callback: Mutex::new(None),
+        });
+        let dir = std::env::temp_dir().join(format!("earwig-hotplug-{}", std::process::id()));
+        let cfg = SessionConfig {
+            output_dir: dir.clone(),
+            sessions_dir: dir.join("sessions"),
+            backup: false,
+            ..Default::default()
+        };
+        let session = Session::start(backend.clone(), &cfg).unwrap();
+        assert_eq!(session.status().system, SourceStatus::Waiting);
+        assert_eq!(session.status().system_device, None);
+
+        for device in ["speakers", "headphones"] {
+            *backend.output.lock().unwrap() = Some(device.into());
+            // Let polling find the initial output, then notify the supervisor of the switch.
+            if device == "headphones" {
+                let callback = backend.device_callback.lock().unwrap();
+                callback.as_ref().unwrap()(DeviceEvent::DefaultChanged {
+                    kind: DeviceKind::Render,
+                    id: Some(device.into()),
+                });
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while session.status().system_device.as_deref() != Some(device) {
+                assert!(Instant::now() < deadline, "system audio did not switch to {device}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        assert_eq!(session.status().mic_device.as_deref(), Some("mic"));
+        let take = session.stop().unwrap();
+        assert!(take.path.is_file());
+        std::fs::remove_file(take.path).unwrap();
+        std::fs::remove_dir(cfg.sessions_dir).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }
