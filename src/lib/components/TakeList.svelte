@@ -1,6 +1,6 @@
 <script lang="ts">
   import { convertFileSrc } from "@tauri-apps/api/core";
-  import { ask } from "@tauri-apps/plugin-dialog";
+  import { ask, open } from "@tauri-apps/plugin-dialog";
   import { engine, type Take } from "../engine";
   import { formatBytes, formatDuration, formatWhen } from "../format";
   import { app } from "../stores.svelte";
@@ -65,6 +65,12 @@
     }
   }
 
+  async function importDialog() {
+    const extensions = await engine.importExtensions();
+    const picked = await open({ multiple: true, title: "Import recordings", filters: [{ name: "Audio", extensions }] });
+    if (picked) app.importFiles(Array.isArray(picked) ? picked : [picked]);
+  }
+
   async function copyPath(t: Take) {
     await navigator.clipboard.writeText(t.path);
     app.toast("info", "Path copied");
@@ -79,8 +85,20 @@
 <audio bind:this={audio} onended={() => (playing = null)} class="hidden"></audio>
 
 <div class="flex items-center justify-between px-1 pb-2">
-  <p class="text-[13px] text-muted">{app.takes.length} recording{app.takes.length === 1 ? "" : "s"} in folder</p>
+  <p class="text-[13px] text-muted">
+    {#if app.importing}
+      Importing {app.importing} file{app.importing === 1 ? "" : "s"}…
+    {:else}
+      {app.takes.length} recording{app.takes.length === 1 ? "" : "s"} in folder
+    {/if}
+  </p>
   <div class="flex gap-1">
+    <button
+      class="rounded-md px-2 py-1 text-[13px] text-muted hover:bg-raised hover:text-ink disabled:opacity-40"
+      title="Import audio files, or drop them on this window"
+      disabled={app.importing > 0}
+      onclick={importDialog}>Import…</button
+    >
     <button class="rounded-md px-2 py-1 text-[13px] text-muted hover:bg-raised hover:text-ink" onclick={() => app.loadTakes()}>Reload</button>
     <button class="rounded-md px-2 py-1 text-[13px] text-muted hover:bg-raised hover:text-ink" onclick={() => engine.openOutputFolder()}>Open folder</button>
   </div>
@@ -92,7 +110,7 @@
       ><path d="M9 18V6l10-2v12" /><circle cx="6" cy="18" r="3" /><circle cx="16" cy="16" r="3" /></svg
     >
     <p class="text-sm text-muted">No recordings yet.</p>
-    <p class="text-[13px] text-muted">Press the red button or Ctrl+R.</p>
+    <p class="text-[13px] text-muted">Press the red button or Ctrl+R, or drop audio files here to transcribe them.</p>
   </div>
 {:else}
   <ul class="flex flex-col gap-1">

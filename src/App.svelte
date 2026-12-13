@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { app, type Tab } from "./lib/stores.svelte";
   import { formatElapsed } from "./lib/format";
   import { engine } from "./lib/engine";
@@ -14,8 +15,25 @@
   import TranscriptDialog from "./lib/components/TranscriptDialog.svelte";
 
   let ready = $state(false);
+  /** Supported audio files are being dragged over the window. */
+  let dropping = $state(false);
+  let importable = (_: string) => false;
 
   onMount(() => {
+    engine.importExtensions().then((exts) => {
+      importable = (p) => exts.includes(p.split(".").pop()?.toLowerCase() ?? "");
+    });
+    const unlisten = getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (payload.type === "enter") dropping = payload.paths.some((p) => importable(p));
+      else if (payload.type === "leave") dropping = false;
+      else if (payload.type === "drop") {
+        dropping = false;
+        const files = payload.paths.filter((p) => importable(p));
+        if (files.length) app.importFiles(files);
+        else if (payload.paths.length) app.toast("error", "Drop audio files (MP3, WAV, M4A, FLAC, OGG…) to import them.");
+      }
+    });
+
     app
       .init()
       .catch((e) => app.toast("error", `Startup problem: ${e}`))
@@ -23,6 +41,9 @@
         ready = true;
         getCurrentWindow().show();
       });
+    return () => {
+      unlisten.then((f) => f());
+    };
   });
 
   const elapsed = $derived(app.status?.elapsed ?? 0);
@@ -162,7 +183,15 @@
   {/if}
 
   <!-- Lower panel -->
-  <div class="mt-2 flex min-h-0 flex-1 flex-col border-t border-line bg-surface/60">
+  <div class="relative mt-2 flex min-h-0 flex-1 flex-col border-t border-line bg-surface/60">
+    {#if dropping}
+      <div class="pointer-events-none absolute inset-2 z-30 grid place-items-center rounded-xl border-2 border-dashed border-copper bg-bg/85 text-center">
+        <div>
+          <p class="text-base font-semibold text-copper">Drop to import</p>
+          <p class="mt-1 text-[13px] text-muted">Copied to your recordings folder, ready to transcribe</p>
+        </div>
+      </div>
+    {/if}
     <div class="px-4"><Banners /></div>
     <div class="flex gap-1 px-4 pt-1" role="tablist">
       {#each tabs as t}

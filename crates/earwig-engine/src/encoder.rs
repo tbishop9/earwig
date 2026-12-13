@@ -40,6 +40,15 @@ impl Mp3Encoder {
         })
     }
 
+    /// Like `create`, but resampling from `input_rate` to `output_rate`
+    /// (which must be a rate MP3 supports).
+    pub fn create_resampled(target: &Path, input_rate: u32, output_rate: u32, channels: u16, vbr_quality: f32) -> io::Result<Self> {
+        Self::create_with(target, input_rate, output_rate, channels, |gfp| unsafe {
+            lame::lame_set_VBR(gfp, lame::vbr_mode::vbr_mtrh);
+            lame::lame_set_VBR_quality(gfp, vbr_quality);
+        })
+    }
+
     /// Encode a size-bounded mono speech copy while resampling to 24 kHz.
     pub fn create_speech_copy(target: &Path, input_rate: u32) -> io::Result<Self> {
         Self::create_with(target, input_rate, 24_000, 1, |gfp| unsafe {

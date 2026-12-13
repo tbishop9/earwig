@@ -11,6 +11,7 @@ A ground-up rewrite of Recorda: instead of writing two WAVs and lining them up a
 - Gain sliders and mute work live while recording. Double-click a slider to reset to 0 dB.
 - Files go to `Documents\Earwig` by default, named `YYYY-MM-DD_HHMMSS_recording.mp3`.
 - Recordings tab: play, rename (double-click the name), show in Explorer, copy path, delete (to the Recycle Bin).
+- Drop audio files on the window (or use **Import…**) to bring outside recordings in for transcription. MP3s are copied; WAV, M4A/AAC, FLAC, OGG/Vorbis, AIFF and CAF are converted to MP3. The originals are left untouched.
 - **Windows default** devices follow changes, even mid-recording. If a device is unplugged mid-take, that source records silence and recording carries on. When the device comes back it is picked up again.
 - If Earwig or Windows crashes mid-take, the next launch offers **Recover take**.
 - Layout: mixed stereo, or split (mic left / system right) for editing later.

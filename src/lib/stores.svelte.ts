@@ -49,6 +49,8 @@ class AppStore {
   logs = $state<LogLine[]>([]);
   toasts = $state<Toast[]>([]);
   lastSaved = $state<string | null>(null);
+  /** Files being imported right now (0 = idle). */
+  importing = $state(0);
   tab = $state<Tab>("takes");
   micMuted = $state(false);
   update = $state<UpdateState | null>(null);
@@ -191,6 +193,27 @@ class AppStore {
     this.settings = await engine.saveSettings(next);
     applyTheme(this.settings.theme);
     if (dirChanged) this.loadTakes();
+  }
+
+  async importFiles(paths: string[]) {
+    if (paths.length === 0) return;
+    this.tab = "takes";
+    this.importing += paths.length;
+    try {
+      const { imported, failed } = await engine.importTakes(paths);
+      await this.loadTakes();
+      if (imported.length) {
+        this.lastSaved = imported[imported.length - 1];
+        const take = imported.length === 1 ? this.takes.find((t) => t.path === imported[0]) : undefined;
+        const text = imported.length === 1 ? `Imported ${imported[0].split(/[\\/]/).pop()}` : `Imported ${imported.length} recordings`;
+        this.toast("success", text, take ? { label: "Transcribe…", run: () => (this.transcriptTake = take) } : undefined);
+      }
+      for (const f of failed) this.toast("error", `Couldn't import ${f.name}: ${f.error}`);
+    } catch (e) {
+      this.toast("error", `Import failed: ${e}`);
+    } finally {
+      this.importing -= paths.length;
+    }
   }
 
   async recover(o: Orphan) {

@@ -116,6 +116,11 @@ export interface Take {
   hasTranscript: boolean;
 }
 
+export interface ImportResult {
+  imported: string[];
+  failed: { name: string; error: string }[];
+}
+
 export interface TakeInfo {
   path: string;
   seconds: number;
@@ -171,6 +176,8 @@ export const engine = {
   },
   saveSpeakerNames: (path: string, names: Record<string, string>) =>
     invoke<Transcript>("save_speaker_names", { path, names }),
+  importTakes: (paths: string[]) => invoke<ImportResult>("import_takes", { paths }),
+  importExtensions: () => invoke<string[]>("import_extensions"),
   orphans: () => invoke<Orphan[]>("list_orphans"),
   recoverOrphan: (dir: string) => invoke<string>("recover_orphan", { dir }),
   discardOrphan: (dir: string) => invoke<void>("discard_orphan", { dir }),

@@ -1,6 +1,7 @@
 //! Earwig app shell: Tauri commands, events, tray, global hotkey.
 //! All audio work lives in `earwig-engine`; this layer only wires it to the UI.
 
+mod import;
 mod logging;
 mod openrouter_key;
 mod settings;
@@ -396,6 +397,49 @@ async fn transcribe_take(
     }).await.map_err(err)?
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportResult {
+    imported: Vec<PathBuf>,
+    failed: Vec<ImportFailure>,
+}
+
+#[derive(Serialize)]
+struct ImportFailure {
+    name: String,
+    error: String,
+}
+
+/// Copy or convert outside audio files into the output folder.
+#[tauri::command]
+async fn import_takes(app: AppHandle, paths: Vec<PathBuf>) -> CmdResult<ImportResult> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = app.state::<AppState>().settings();
+        let mut result = ImportResult { imported: vec![], failed: vec![] };
+        for path in paths {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            match import::import(&path, &s.output_dir, s.vbr_quality) {
+                Ok(p) => {
+                    info!("Imported {} as {}", path.display(), p.display());
+                    result.imported.push(p);
+                }
+                Err(e) => {
+                    warn!("Couldn't import {}: {e:#}", path.display());
+                    result.failed.push(ImportFailure { name, error: format!("{e:#}") });
+                }
+            }
+        }
+        result
+    })
+    .await
+    .map_err(err)
+}
+
+#[tauri::command]
+fn import_extensions() -> Vec<&'static str> {
+    import::EXTENSIONS.to_vec()
+}
+
 // ------------------------------------------------------------------ recovery
 
 #[tauri::command]
@@ -669,6 +713,8 @@ pub fn run() {
             get_transcript,
             save_speaker_names,
             transcribe_take,
+            import_takes,
+            import_extensions,
             list_orphans,
             recover_orphan,
             discard_orphan,
