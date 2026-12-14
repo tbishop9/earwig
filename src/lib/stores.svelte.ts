@@ -24,6 +24,13 @@ export interface Toast {
   action?: { label: string; run: () => void };
 }
 
+export interface PendingImport {
+  id: number;
+  name: string;
+  /** 0–1 once started; null while waiting behind other files. */
+  fraction: number | null;
+}
+
 export interface UpdateState {
   version: string;
   notes: string;
@@ -49,8 +56,9 @@ class AppStore {
   logs = $state<LogLine[]>([]);
   toasts = $state<Toast[]>([]);
   lastSaved = $state<string | null>(null);
-  /** Files being imported right now (0 = idle). */
-  importing = $state(0);
+  /** Dropped files still being copied or converted, in order. */
+  imports = $state<PendingImport[]>([]);
+  private importId = 0;
   tab = $state<Tab>("takes");
   micMuted = $state(false);
   update = $state<UpdateState | null>(null);
@@ -198,9 +206,29 @@ class AppStore {
   async importFiles(paths: string[]) {
     if (paths.length === 0) return;
     this.tab = "takes";
-    this.importing += paths.length;
+    const ids = paths.map((p) => {
+      const id = ++this.importId;
+      this.imports.push({ id, name: p.split(/[\\/]/).pop() ?? p, fraction: null });
+      return id;
+    });
+    const drop = (id: number) => {
+      const i = this.imports.findIndex((x) => x.id === id);
+      if (i >= 0) this.imports.splice(i, 1);
+    };
     try {
-      const { imported, failed } = await engine.importTakes(paths);
+      const { imported, failed } = await engine.importTakes(paths, (e) => {
+        const id = ids[e.index];
+        if (e.kind === "progress") {
+          const item = this.imports.find((x) => x.id === id);
+          if (item) item.fraction = e.fraction;
+        } else {
+          drop(id);
+          if (e.kind === "done") {
+            this.lastSaved = e.path;
+            this.loadTakes();
+          }
+        }
+      });
       await this.loadTakes();
       if (imported.length) {
         this.lastSaved = imported[imported.length - 1];
@@ -212,7 +240,7 @@ class AppStore {
     } catch (e) {
       this.toast("error", `Import failed: ${e}`);
     } finally {
-      this.importing -= paths.length;
+      ids.forEach(drop);
     }
   }
 

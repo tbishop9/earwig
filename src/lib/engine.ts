@@ -121,6 +121,11 @@ export interface ImportResult {
   failed: { name: string; error: string }[];
 }
 
+export type ImportEvent =
+  | { kind: "progress"; index: number; fraction: number }
+  | { kind: "done"; index: number; path: string }
+  | { kind: "failed"; index: number; error: string };
+
 export interface TakeInfo {
   path: string;
   seconds: number;
@@ -176,7 +181,10 @@ export const engine = {
   },
   saveSpeakerNames: (path: string, names: Record<string, string>) =>
     invoke<Transcript>("save_speaker_names", { path, names }),
-  importTakes: (paths: string[]) => invoke<ImportResult>("import_takes", { paths }),
+  importTakes: (paths: string[], onEvent: (e: ImportEvent) => void) => {
+    const events = new Channel<ImportEvent>(onEvent);
+    return invoke<ImportResult>("import_takes", { paths, events });
+  },
   importExtensions: () => invoke<string[]>("import_extensions"),
   orphans: () => invoke<Orphan[]>("list_orphans"),
   recoverOrphan: (dir: string) => invoke<string>("recover_orphan", { dir }),

@@ -86,8 +86,8 @@
 
 <div class="flex items-center justify-between px-1 pb-2">
   <p class="text-[13px] text-muted">
-    {#if app.importing}
-      Importing {app.importing} file{app.importing === 1 ? "" : "s"}…
+    {#if app.imports.length}
+      Importing {app.imports.length} file{app.imports.length === 1 ? "" : "s"}…
     {:else}
       {app.takes.length} recording{app.takes.length === 1 ? "" : "s"} in folder
     {/if}
@@ -96,7 +96,6 @@
     <button
       class="rounded-md px-2 py-1 text-[13px] text-muted hover:bg-raised hover:text-ink disabled:opacity-40"
       title="Import audio files, or drop them on this window"
-      disabled={app.importing > 0}
       onclick={importDialog}>Import…</button
     >
     <button class="rounded-md px-2 py-1 text-[13px] text-muted hover:bg-raised hover:text-ink" onclick={() => app.loadTakes()}>Reload</button>
@@ -104,7 +103,30 @@
   </div>
 </div>
 
-{#if takes.length === 0}
+{#if app.imports.length}
+  <ul class="mb-1 flex flex-col gap-1" aria-label="Importing">
+    {#each app.imports as item (item.id)}
+      <li class="flex items-center gap-2 rounded-xl border border-copper/40 bg-copper/8 px-2 py-1.5">
+        <span class="grid size-8 shrink-0 place-items-center rounded-full border border-line text-copper">
+          <svg viewBox="0 0 24 24" class="size-3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+            ><path d="M12 4v11m-4-4 4 4 4-4M5 20h14" /></svg
+          >
+        </span>
+        <div class="min-w-0 flex-1">
+          <p class="truncate text-sm font-medium" title={item.name}>{item.name}</p>
+          <div class="mt-1 flex items-center gap-2">
+            <progress class="block h-1.5 min-w-0 flex-1 accent-copper" max="100" value={item.fraction === null ? undefined : item.fraction * 100} aria-label="Import progress"></progress>
+            <span class="w-24 shrink-0 text-right font-mono text-xs text-muted tabular-nums">
+              {#if item.fraction === null}Waiting…{:else if item.fraction >= 0.995}Finishing…{:else}{Math.floor(item.fraction * 100)}%{/if}
+            </span>
+          </div>
+        </div>
+      </li>
+    {/each}
+  </ul>
+{/if}
+
+{#if takes.length === 0 && app.imports.length === 0}
   <div class="grid place-items-center gap-2 py-6 text-center">
     <svg viewBox="0 0 24 24" class="size-8 text-faint" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
       ><path d="M9 18V6l10-2v12" /><circle cx="6" cy="18" r="3" /><circle cx="16" cy="16" r="3" /></svg

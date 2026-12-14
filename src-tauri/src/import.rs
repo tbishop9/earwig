@@ -3,7 +3,9 @@
 //! is decoded and re-encoded to MP3.
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -14,7 +16,7 @@ use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::errors::Error as AudioError;
 use symphonia::core::formats::FormatOptions;
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
@@ -29,8 +31,8 @@ pub fn is_supported(path: &Path) -> bool {
 }
 
 /// Import `src` into `dir`, returning the new MP3's path. A file already in
-/// `dir` is returned unchanged.
-pub fn import(src: &Path, dir: &Path, vbr_quality: f32) -> Result<PathBuf> {
+/// `dir` is returned unchanged. `progress` gets 0.0–1.0 as the import advances.
+pub fn import(src: &Path, dir: &Path, vbr_quality: f32, mut progress: impl FnMut(f32)) -> Result<PathBuf> {
     if !src.is_file() {
         bail!("Not a file");
     }
@@ -48,11 +50,7 @@ pub fn import(src: &Path, dir: &Path, vbr_quality: f32) -> Result<PathBuf> {
     if is_mp3 {
         // Copy via .partial so a half-copied file never shows up in the list.
         let partial = partial_path(&target);
-        let result = fs::copy(src, &partial).and_then(|_| {
-            // Copies keep the source's timestamp; bump it so the import sorts first.
-            File::options().write(true).open(&partial)?.set_modified(SystemTime::now())?;
-            fs::rename(&partial, &target)
-        });
+        let result = copy(src, &partial, &mut progress).and_then(|_| fs::rename(&partial, &target));
         if let Err(e) = result {
             let _ = fs::remove_file(&partial);
             return Err(e).context("Couldn't copy the file");
@@ -60,11 +58,64 @@ pub fn import(src: &Path, dir: &Path, vbr_quality: f32) -> Result<PathBuf> {
         return Ok(target);
     }
 
-    let result = convert(src, &target, vbr_quality);
+    let result = convert(src, &target, vbr_quality, &mut progress);
     if result.is_err() {
         let _ = fs::remove_file(partial_path(&target));
     }
     result.map(|_| target)
+}
+
+/// Copy in chunks so a large file can report progress. The copy gets a fresh
+/// timestamp, so the import sorts to the top of the list.
+fn copy(src: &Path, dst: &Path, progress: &mut impl FnMut(f32)) -> io::Result<()> {
+    let mut from = File::open(src)?;
+    let total = from.metadata()?.len().max(1);
+    let mut to = File::create(dst)?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut done = 0u64;
+    loop {
+        let n = from.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        to.write_all(&buf[..n])?;
+        done += n as u64;
+        progress(done as f32 / total as f32);
+    }
+    to.sync_all()?;
+    to.set_modified(SystemTime::now())
+}
+
+/// A file that records how far it has been read, for progress on formats
+/// that don't state their length.
+struct Tracked {
+    file: File,
+    pos: Arc<AtomicU64>,
+}
+
+impl Read for Tracked {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.pos.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
+impl Seek for Tracked {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let p = self.file.seek(to)?;
+        self.pos.store(p, Ordering::Relaxed);
+        Ok(p)
+    }
+}
+
+impl MediaSource for Tracked {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        self.file.metadata().ok().map(|m| m.len())
+    }
 }
 
 /// The closest rate LAME can write at or above `rate`, capped at 48 kHz.
@@ -73,12 +124,15 @@ fn mp3_rate(rate: u32) -> u32 {
     RATES.into_iter().find(|&r| r >= rate).unwrap_or(48_000)
 }
 
-fn convert(src: &Path, target: &Path, vbr_quality: f32) -> Result<()> {
+fn convert(src: &Path, target: &Path, vbr_quality: f32, progress: &mut impl FnMut(f32)) -> Result<()> {
     let mut hint = Hint::new();
     if let Some(ext) = src.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
-    let media = MediaSourceStream::new(Box::new(File::open(src)?), Default::default());
+    let file = File::open(src)?;
+    let size = file.metadata()?.len().max(1);
+    let pos = Arc::new(AtomicU64::new(0));
+    let media = MediaSourceStream::new(Box::new(Tracked { file, pos: pos.clone() }), Default::default());
     let mut format = symphonia::default::get_probe()
         .format(&hint, media, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default())
         .context("Couldn't read this audio format")?
@@ -89,6 +143,9 @@ fn convert(src: &Path, target: &Path, vbr_quality: f32) -> Result<()> {
         .find(|t| t.codec_params.codec != symphonia::core::codecs::CODEC_TYPE_NULL)
         .context("The file contains no audio track")?;
     let track_id = track.id;
+    // Packet timestamps against the stated length where known (MP4 reads its
+    // index from the end first, so byte position would jump to 100%).
+    let total_ts = track.codec_params.n_frames.filter(|&n| n > 0);
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .context("Couldn't decode this audio format")?;
@@ -107,6 +164,10 @@ fn convert(src: &Path, target: &Path, vbr_quality: f32) -> Result<()> {
         if packet.track_id() != track_id {
             continue;
         }
+        progress(match total_ts {
+            Some(total) => (packet.ts() + packet.dur()) as f32 / total as f32,
+            None => pos.load(Ordering::Relaxed) as f32 / size as f32,
+        }.clamp(0.0, 1.0));
         let decoded = match decoder.decode(&packet) {
             Ok(d) => d,
             // A corrupt packet: skip it rather than fail the whole import.
@@ -178,13 +239,16 @@ mod tests {
             w.write_sample(s)?;
         }
         w.finalize()?;
-        let mp3 = import(&src, &out, 4.0)?;
+        let mut seen = vec![];
+        let mp3 = import(&src, &out, 4.0, |f| seen.push(f))?;
+        assert!(seen.len() > 10 && seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
+        assert!(*seen.last().unwrap() > 0.99);
         assert_eq!(mp3.extension().unwrap(), "mp3");
         let size = fs::metadata(&mp3)?.len();
         let secs = crate::takes::mp3_duration(&mp3, size).unwrap();
         assert!((secs - 2.0).abs() < 0.1, "duration {secs}");
         // A second import doesn't overwrite the first.
-        let again = import(&src, &out, 4.0)?;
+        let again = import(&src, &out, 4.0, |_| {})?;
         assert_ne!(again, mp3);
         fs::remove_dir_all(src_dir).ok();
         fs::remove_dir_all(out).ok();
@@ -199,10 +263,10 @@ mod tests {
         let mut enc = Mp3Encoder::create(&src, 16_000, 1, 6.0)?;
         enc.encode(&vec![0.0; 16_000])?;
         enc.finish()?;
-        let copied = import(&src, &out, 4.0)?;
+        let copied = import(&src, &out, 4.0, |_| {})?;
         assert_eq!(copied, out.join("call.mp3"));
         assert_eq!(fs::read(&copied)?, fs::read(&src)?);
-        assert_eq!(import(&copied, &out, 4.0)?, copied);
+        assert_eq!(import(&copied, &out, 4.0, |_| {})?, copied);
         fs::remove_dir_all(src_dir).ok();
         fs::remove_dir_all(out).ok();
         Ok(())
@@ -213,10 +277,10 @@ mod tests {
         let dir = temp_dir("bad");
         let src = dir.join("notes.txt");
         fs::write(&src, "hi").unwrap();
-        assert!(import(&src, &dir, 4.0).is_err());
+        assert!(import(&src, &dir, 4.0, |_| {}).is_err());
         let fake = dir.join("fake.wav");
         fs::write(&fake, "not audio").unwrap();
-        assert!(import(&fake, &dir, 4.0).is_err());
+        assert!(import(&fake, &dir, 4.0, |_| {}).is_err());
         assert!(!dir.join("fake.mp3").exists() && !partial_path(&dir.join("fake.mp3")).exists());
         fs::remove_dir_all(dir).ok();
     }

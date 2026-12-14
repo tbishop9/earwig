@@ -410,22 +410,47 @@ struct ImportFailure {
     error: String,
 }
 
-/// Copy or convert outside audio files into the output folder.
+/// Per-file updates while `import_takes` runs; `index` is into its `paths`.
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum ImportEvent {
+    Progress { index: usize, fraction: f32 },
+    Done { index: usize, path: PathBuf },
+    Failed { index: usize, error: String },
+}
+
+/// Copy or convert outside audio files into the output folder, one at a time.
 #[tauri::command]
-async fn import_takes(app: AppHandle, paths: Vec<PathBuf>) -> CmdResult<ImportResult> {
+async fn import_takes(
+    app: AppHandle,
+    paths: Vec<PathBuf>,
+    events: tauri::ipc::Channel<ImportEvent>,
+) -> CmdResult<ImportResult> {
     tauri::async_runtime::spawn_blocking(move || {
         let s = app.state::<AppState>().settings();
         let mut result = ImportResult { imported: vec![], failed: vec![] };
-        for path in paths {
+        for (index, path) in paths.into_iter().enumerate() {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            match import::import(&path, &s.output_dir, s.vbr_quality) {
+            let mut last = -1i32;
+            let imported = import::import(&path, &s.output_dir, s.vbr_quality, |fraction| {
+                // One message per percent is plenty.
+                let percent = (fraction * 100.0) as i32;
+                if percent != last {
+                    last = percent;
+                    let _ = events.send(ImportEvent::Progress { index, fraction });
+                }
+            });
+            match imported {
                 Ok(p) => {
                     info!("Imported {} as {}", path.display(), p.display());
+                    let _ = events.send(ImportEvent::Done { index, path: p.clone() });
                     result.imported.push(p);
                 }
                 Err(e) => {
                     warn!("Couldn't import {}: {e:#}", path.display());
-                    result.failed.push(ImportFailure { name, error: format!("{e:#}") });
+                    let error = format!("{e:#}");
+                    let _ = events.send(ImportEvent::Failed { index, error: error.clone() });
+                    result.failed.push(ImportFailure { name, error });
                 }
             }
         }
