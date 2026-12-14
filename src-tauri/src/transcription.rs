@@ -235,6 +235,41 @@ mod tests {
         assert!(!markdown_path(&path).exists());
         Ok(())
     }
+
+    #[test]
+    fn joins_consecutive_turns_by_the_same_speaker() {
+        let turn = |start: f64, speaker: u32, text: &str| Turn {
+            start,
+            end: start + 2.0,
+            text: text.into(),
+            speaker: Some(SpeakerId::Number(speaker)),
+        };
+        let run = Run {
+            source: Source { size: 0, modified: SystemTime::UNIX_EPOCH },
+            model: "m".into(),
+            language: String::new(),
+            context: String::new(),
+            speaker_labels: true,
+            plan: RequestPlan::WholeRecording,
+            chunks: vec![Some(ChunkTranscript {
+                offset: 0.0,
+                text: String::new(),
+                turns: vec![
+                    turn(1.0, 0, "Keep me"),
+                    turn(3.0, 0, "talking."),
+                    turn(5.0, 1, "Okay."),
+                    turn(7.0, 0, "Right."),
+                    turn(200.0, 0, "Much later."),
+                ],
+            })],
+            cost: None,
+            names: BTreeMap::new(),
+        };
+        assert_eq!(
+            run.render(&run.speakers(), false),
+            "[00:01] Speaker 1: Keep me talking.\n\n[00:05] Speaker 2: Okay.\n\n[00:07] Speaker 1: Right.\n\n[03:20] Speaker 1: Much later."
+        );
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -457,10 +492,14 @@ impl Run {
             .map(|sample| (sample.id.as_str(), sample))
             .collect();
         let mut paragraphs = Vec::new();
+        // Consecutive turns by the same speaker are joined into one paragraph:
+        // models split turns at every pause, often mid-sentence.
+        let mut current: Option<Paragraph> = None;
         for (part, chunk) in self.chunks.iter().enumerate() {
             let Some(chunk) = chunk else { continue };
             if chunk.turns.is_empty() {
                 if !chunk.text.trim().is_empty() {
+                    paragraphs.extend(current.take().map(|p| p.render(markdown)));
                     let text = chunk.text.trim();
                     paragraphs.push(if markdown {
                         escape_markdown(text)
@@ -471,10 +510,11 @@ impl Run {
                 continue;
             }
             for turn in &chunk.turns {
-                if turn.text.trim().is_empty() {
+                let text = turn.text.trim();
+                if text.is_empty() {
                     continue;
                 }
-                let time = timestamp(chunk.offset + turn.start);
+                let start = chunk.offset + turn.start;
                 let speaker = turn
                     .speaker
                     .as_ref()
@@ -487,19 +527,46 @@ impl Run {
                     Some(speaker) => speaker.label.clone(),
                     None => "Unknown speaker".to_owned(),
                 };
-                let text = turn.text.trim();
-                if markdown {
-                    paragraphs.push(format!(
-                        "**[{time}] {}:** {}",
-                        escape_markdown(&name),
-                        escape_markdown(text)
-                    ));
-                } else {
-                    paragraphs.push(format!("[{time}] {name}: {text}"));
+                match &mut current {
+                    // Start a fresh paragraph now and then in a long monologue
+                    // so timestamps stay useful for finding a spot.
+                    Some(p) if p.name == name && start - p.start < PARAGRAPH_SECONDS => {
+                        p.texts.push(text.to_owned());
+                    }
+                    _ => {
+                        paragraphs.extend(current.take().map(|p| p.render(markdown)));
+                        current = Some(Paragraph {
+                            name,
+                            start,
+                            texts: vec![text.to_owned()],
+                        });
+                    }
                 }
             }
         }
+        paragraphs.extend(current.take().map(|p| p.render(markdown)));
         paragraphs.join("\n\n")
+    }
+}
+
+/// Longest stretch one speaker's paragraph covers before a new timestamp.
+const PARAGRAPH_SECONDS: f64 = 120.0;
+
+struct Paragraph {
+    name: String,
+    start: f64,
+    texts: Vec<String>,
+}
+
+impl Paragraph {
+    fn render(self, markdown: bool) -> String {
+        let time = timestamp(self.start);
+        let text = self.texts.join(" ");
+        if markdown {
+            format!("**[{time}] {}:** {}", escape_markdown(&self.name), escape_markdown(&text))
+        } else {
+            format!("[{time}] {}: {text}", self.name)
+        }
     }
 }
 
