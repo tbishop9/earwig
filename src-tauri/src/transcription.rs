@@ -33,6 +33,11 @@ const LONG_PART_SECONDS: usize = 180;
 const SHORT_PART_SECONDS: usize = 90;
 const PAUSE_WINDOW_SECONDS: usize = 5;
 const CONCURRENT_PARTS: usize = 3;
+/// Audio each part repeats from the end of the one before, so the same
+/// speakers can be recognised in both and linked across parts.
+const OVERLAP_SECONDS: usize = 15;
+/// Shared speech needed before two parts' speaker labels are linked.
+const MIN_LINK_SECONDS: f64 = 1.0;
 
 #[derive(Default, Deserialize, Serialize)]
 struct Sidecar {
@@ -103,7 +108,7 @@ mod tests {
         let mut copy = AudioChunks::open(File::open(copy)?)?;
         assert_eq!(copy.rate, 24_000);
         assert_eq!(copy.channels, 1);
-        assert!((copy.next_chunk(90)?.unwrap().1 - 2.0).abs() < 0.1);
+        assert!((copy.next_chunk(90, 0)?.unwrap().1 - 2.0).abs() < 0.1);
         Ok(())
     }
 
@@ -125,7 +130,9 @@ mod tests {
                     return Err(PartRequired("OpenRouter timed out").into());
                 }
                 let wav = hound::WavReader::new(Cursor::new(bytes))?;
-                if wav.duration() < wav.spec().sample_rate * 30 {
+                if wav.duration() < wav.spec().sample_rate * 60 {
+                    // The last 25 s plus 15 s repeated from part 1.
+                    assert!(wav.duration() >= wav.spec().sample_rate * 39);
                     Ok(reply("Welcome"))
                 } else {
                     assert!(wav.duration() >= wav.spec().sample_rate * 175);
@@ -152,7 +159,14 @@ mod tests {
             },
         )?;
         assert_eq!(retried.into_inner(), 1);
-        assert!(transcript.speakers[1].start > 175.0);
+        // Both parts answer "speaker 0 at 1 s". Part 2's turn falls in audio
+        // part 1 already covered, so it isn't repeated.
+        assert_eq!(transcript.speakers.len(), 1);
+        assert_eq!(transcript.text.as_deref(), Some("[00:01] Speaker 1: Hello"));
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(sidecar_path(&path))?)?;
+        let part = &saved["completed"]["chunks"][1];
+        assert!((part["lead"].as_f64().unwrap() - 15.0).abs() < 0.1);
+        assert!((part["offset"].as_f64().unwrap() - 160.0).abs() < 6.0);
         Ok(())
     }
 
@@ -253,6 +267,7 @@ mod tests {
             plan: RequestPlan::WholeRecording,
             chunks: vec![Some(ChunkTranscript {
                 offset: 0.0,
+                lead: 0.0,
                 text: String::new(),
                 turns: vec![
                     turn(1.0, 0, "Keep me"),
@@ -264,11 +279,96 @@ mod tests {
             })],
             cost: None,
             names: BTreeMap::new(),
+            overlap: false,
         };
         assert_eq!(
             run.render(&run.speakers(), false),
             "[00:01] Speaker 1: Keep me talking.\n\n[00:05] Speaker 2: Okay.\n\n[00:07] Speaker 1: Right.\n\n[03:20] Speaker 1: Much later."
         );
+    }
+
+    fn overlapped_run(next_turns: Vec<Turn>) -> Run {
+        let turn = |start: f64, end: f64, speaker: u32, text: &str| Turn {
+            start,
+            end,
+            text: text.into(),
+            speaker: Some(SpeakerId::Number(speaker)),
+        };
+        Run {
+            source: Source { size: 0, modified: SystemTime::UNIX_EPOCH },
+            model: NEMOTRON_MODEL.into(),
+            language: String::new(),
+            context: String::new(),
+            speaker_labels: true,
+            plan: RequestPlan::LongParts,
+            chunks: vec![
+                // Part 1 covers 0–180 s; Jim is speaker 0, Priya speaker 1.
+                Some(ChunkTranscript {
+                    offset: 0.0,
+                    lead: 0.0,
+                    text: String::new(),
+                    turns: vec![
+                        turn(150.0, 160.0, 0, "Earlier."),
+                        turn(166.0, 172.0, 1, "Shared words."),
+                        turn(173.0, 180.0, 0, "Cut off"),
+                    ],
+                }),
+                // Part 2 repeats 165–180 s, and numbers the voices the other way round.
+                Some(ChunkTranscript {
+                    offset: 165.0,
+                    lead: 15.0,
+                    text: String::new(),
+                    turns: next_turns,
+                }),
+            ],
+            cost: None,
+            names: BTreeMap::new(),
+            overlap: true,
+        }
+    }
+
+    #[test]
+    fn links_speakers_across_overlapping_parts_and_drops_repeated_turns() {
+        let turn = |start: f64, end: f64, speaker: u32, text: &str| Turn {
+            start,
+            end,
+            text: text.into(),
+            speaker: Some(SpeakerId::Number(speaker)),
+        };
+        let mut run = overlapped_run(vec![
+            turn(1.0, 7.0, 0, "Shared words."),
+            turn(8.0, 20.0, 1, "Cut off mid sentence."),
+            turn(25.0, 30.0, 0, "Later."),
+        ]);
+        let speakers = run.speakers();
+        assert_eq!(speakers.len(), 2, "each voice is listed once");
+        assert_eq!(speakers[0].label, "Speaker 1");
+        assert_eq!(speakers[1].label, "Speaker 2");
+        assert_eq!(
+            run.render(&speakers, false),
+            "[02:30] Speaker 1: Earlier.\n\n[02:46] Speaker 2: Shared words.\n\n[02:53] Speaker 1: Cut off mid sentence.\n\n[03:10] Speaker 2: Later."
+        );
+        run.names.insert(speakers[0].id.clone(), "Jim".into());
+        run.names.insert(speakers[1].id.clone(), "Priya".into());
+        let text = run.render(&run.speakers(), false);
+        assert!(text.ends_with("[02:53] Jim: Cut off mid sentence.\n\n[03:10] Priya: Later."), "{text}");
+    }
+
+    #[test]
+    fn keeps_unmatched_speakers_separate_and_loses_no_text() {
+        let turn = |start: f64, end: f64, speaker: u32, text: &str| Turn {
+            start,
+            end,
+            text: text.into(),
+            speaker: Some(SpeakerId::Number(speaker)),
+        };
+        // Nobody in part 2 talks during the shared audio.
+        let run = overlapped_run(vec![turn(20.0, 25.0, 0, "New voice.")]);
+        let speakers = run.speakers();
+        assert_eq!(speakers.len(), 3);
+        assert_eq!(speakers[2].label, "Speaker 3");
+        let text = run.render(&speakers, false);
+        assert!(text.contains("Speaker 1: Cut off\n\n[03:05] Speaker 3: New voice."), "{text}");
     }
 }
 
@@ -285,6 +385,9 @@ struct Run {
     chunks: Vec<Option<ChunkTranscript>>,
     cost: Option<f64>,
     names: BTreeMap<String, String>,
+    /// Parts overlap and speakers are linked across them. Older runs don't.
+    #[serde(default)]
+    overlap: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
@@ -317,7 +420,11 @@ impl AudioFormat {
 
 #[derive(Deserialize, Serialize)]
 struct ChunkTranscript {
+    /// Where this part's audio starts in the recording, including `lead`.
     offset: f64,
+    /// Seconds at the start repeated from the previous part.
+    #[serde(default)]
+    lead: f64,
     text: String,
     turns: Vec<Turn>,
 }
@@ -325,6 +432,7 @@ struct ChunkTranscript {
 struct AudioPart {
     index: usize,
     offset: f64,
+    lead: f64,
     duration: f64,
     wav: Vec<u8>,
 }
@@ -387,6 +495,8 @@ pub struct Transcript {
     saved_chunks: usize,
     pending: bool,
     speaker_labels: bool,
+    /// Speakers are matched across parts, so each appears once.
+    linked_speakers: bool,
     speakers: Vec<SpeakerSample>,
     markdown_path: Option<PathBuf>,
 }
@@ -427,6 +537,7 @@ impl Sidecar {
                 .completed
                 .as_ref()
                 .is_some_and(|run| run.speaker_labels),
+            linked_speakers: self.completed.as_ref().is_some_and(|run| run.overlap),
             markdown_path: self
                 .completed
                 .as_ref()
@@ -442,16 +553,80 @@ impl Run {
         self.chunks.iter().flatten().count()
     }
 
-    fn record(&mut self, index: usize, offset: f64, response: Response) {
+    fn record(&mut self, index: usize, offset: f64, lead: f64, response: Response) {
         let cost = response.usage.as_ref().and_then(|usage| usage.cost);
         self.cost = self.cost.zip(cost).map(|(total, cost)| total + cost);
         if self.chunks.len() <= index {
             self.chunks.resize_with(index + 1, || None);
         }
-        self.chunks[index] = Some(response.into_chunk(offset));
+        self.chunks[index] = Some(response.into_chunk(offset, lead));
+    }
+
+    /// The time span, in recording time, whose turns each part contributes.
+    /// Overlapping parts hand over at a point in their shared audio, so each
+    /// stretch of speech is shown once.
+    fn bounds(&self) -> Vec<(f64, f64)> {
+        let mut bounds = vec![(f64::NEG_INFINITY, f64::INFINITY); self.chunks.len()];
+        for part in 1..self.chunks.len() {
+            let (Some(prev), Some(next)) = (&self.chunks[part - 1], &self.chunks[part]) else {
+                continue;
+            };
+            if next.lead <= 0.0 || next.turns.is_empty() {
+                continue;
+            }
+            let cut = handover(prev, next);
+            bounds[part - 1].1 = cut;
+            bounds[part].0 = cut;
+        }
+        bounds
+    }
+
+    /// Speaker keys in later parts mapped to the key of the same voice where
+    /// it first appeared, matched by who is talking during shared audio.
+    fn links(&self) -> BTreeMap<String, String> {
+        let mut links = BTreeMap::new();
+        for part in 1..self.chunks.len() {
+            let (Some(prev), Some(next)) = (&self.chunks[part - 1], &self.chunks[part]) else {
+                continue;
+            };
+            if next.lead <= 0.0 {
+                continue;
+            }
+            let (from, to) = (next.offset, next.offset + next.lead);
+            // Seconds each pair of labels speak at the same moment.
+            let mut shared: BTreeMap<(String, String), f64> = BTreeMap::new();
+            for a in &prev.turns {
+                let Some(sa) = &a.speaker else { continue };
+                let (a0, a1) = (prev.offset + a.start, prev.offset + a.end);
+                for b in &next.turns {
+                    let Some(sb) = &b.speaker else { continue };
+                    let (b0, b1) = (next.offset + b.start, next.offset + b.end);
+                    let seconds = a1.min(b1).min(to) - a0.max(b0).max(from);
+                    if seconds > 0.0 {
+                        *shared.entry((sa.key(part - 1), sb.key(part))).or_default() += seconds;
+                    }
+                }
+            }
+            let mut pairs: Vec<_> = shared.into_iter().collect();
+            pairs.sort_by(|x, y| y.1.total_cmp(&x.1));
+            let mut used_prev = Vec::new();
+            let mut used_next = Vec::new();
+            for ((a, b), seconds) in pairs {
+                if seconds < MIN_LINK_SECONDS || used_prev.contains(&a) || used_next.contains(&b) {
+                    continue;
+                }
+                let root = links.get(&a).cloned().unwrap_or_else(|| a.clone());
+                links.insert(b.clone(), root);
+                used_prev.push(a);
+                used_next.push(b);
+            }
+        }
+        links
     }
 
     fn speakers(&self) -> Vec<SpeakerSample> {
+        let bounds = self.bounds();
+        let links = self.links();
         let mut speakers: Vec<SpeakerSample> = Vec::new();
         for (part, chunk) in self.chunks.iter().enumerate() {
             let Some(chunk) = chunk else { continue };
@@ -460,7 +635,12 @@ impl Run {
                 let Some(speaker) = &turn.speaker else {
                     continue;
                 };
+                let at = chunk.offset + turn.start;
+                if at < bounds[part].0 || at >= bounds[part].1 {
+                    continue;
+                }
                 let id = speaker.key(part);
+                let id = links.get(&id).cloned().unwrap_or(id);
                 let start = chunk.offset + turn.start;
                 let end = chunk.offset + turn.end.min(turn.start + 8.0);
                 if let Some(sample) = speakers.iter_mut().find(|sample| sample.id == id) {
@@ -471,11 +651,13 @@ impl Run {
                     }
                 } else {
                     part_count += 1;
+                    // Linked runs number speakers across the whole recording.
+                    let number = if self.overlap { speakers.len() + 1 } else { part_count };
                     speakers.push(SpeakerSample {
                         name: self.names.get(&id).cloned().unwrap_or_default(),
                         id,
                         part: part + 1,
-                        label: format!("Speaker {part_count}"),
+                        label: format!("Speaker {number}"),
                         start,
                         end,
                         text: turn.text.clone(),
@@ -495,6 +677,8 @@ impl Run {
         // Consecutive turns by the same speaker are joined into one paragraph:
         // models split turns at every pause, often mid-sentence.
         let mut current: Option<Paragraph> = None;
+        let bounds = self.bounds();
+        let links = self.links();
         for (part, chunk) in self.chunks.iter().enumerate() {
             let Some(chunk) = chunk else { continue };
             if chunk.turns.is_empty() {
@@ -515,13 +699,16 @@ impl Run {
                     continue;
                 }
                 let start = chunk.offset + turn.start;
-                let speaker = turn
-                    .speaker
-                    .as_ref()
-                    .and_then(|id| by_id.get(id.key(part).as_str()));
+                if start < bounds[part].0 || start >= bounds[part].1 {
+                    continue;
+                }
+                let speaker = turn.speaker.as_ref().and_then(|id| {
+                    let key = id.key(part);
+                    by_id.get(links.get(&key).unwrap_or(&key).as_str())
+                });
                 let name = match speaker {
                     Some(speaker) if !speaker.name.is_empty() => speaker.name.clone(),
-                    Some(speaker) if self.chunks.len() > 1 => {
+                    Some(speaker) if self.chunks.len() > 1 && !self.overlap => {
                         format!("{} (part {})", speaker.label, speaker.part)
                     }
                     Some(speaker) => speaker.label.clone(),
@@ -547,6 +734,35 @@ impl Run {
         paragraphs.extend(current.take().map(|p| p.render(markdown)));
         paragraphs.join("\n\n")
     }
+}
+
+/// Where, in recording time, `prev` stops contributing turns and `next`
+/// (which repeats the end of `prev`) takes over. Prefers a moment where both
+/// parts start a turn, so neither half-sentence is lost or repeated.
+fn handover(prev: &ChunkTranscript, next: &ChunkTranscript) -> f64 {
+    let (from, to) = (next.offset, next.offset + next.lead);
+    let middle = from + next.lead / 2.0;
+    let prev_starts: Vec<f64> = prev.turns.iter().map(|t| prev.offset + t.start).filter(|&t| t >= from && t <= to).collect();
+    let aligned = next
+        .turns
+        .iter()
+        .map(|t| next.offset + t.start)
+        .filter(|&t| t > from + 0.5 && t < to - 0.5)
+        .filter_map(|t| {
+            let p = prev_starts.iter().copied().filter(|p| (p - t).abs() <= 1.0).min_by(|x, y| (x - t).abs().total_cmp(&(y - t).abs()))?;
+            Some(p.min(t) - 0.05)
+        })
+        .min_by(|x, y| (x - middle).abs().total_cmp(&(y - middle).abs()));
+    // Otherwise hand over at `next`'s first turn after the middle. A `prev`
+    // turn running past it may repeat a few words, but nothing is dropped.
+    aligned.unwrap_or_else(|| {
+        next.turns
+            .iter()
+            .map(|t| next.offset + t.start)
+            .filter(|&t| t >= middle)
+            .min_by(f64::total_cmp)
+            .unwrap_or(to)
+    })
 }
 
 /// Longest stretch one speaker's paragraph covers before a new timestamp.
@@ -749,6 +965,9 @@ fn process(
             chunks: Vec::new(),
             cost: Some(0.0),
             names: BTreeMap::new(),
+            // Only diarizing models benefit, and their text needs turn timings
+            // to drop the repeated audio.
+            overlap: settings.speaker_labels && plan != RequestPlan::ShortParts,
         });
         save(&sidecar, &data)?;
     }
@@ -765,7 +984,7 @@ fn process(
             progress(status);
             match transcribe(AudioFormat::Mp3, mp3) {
                 Ok(response) => {
-                    data.pending.as_mut().unwrap().record(0, 0.0, response);
+                    data.pending.as_mut().unwrap().record(0, 0.0, 0.0, response);
                     save(&sidecar, &data)?;
                     status.saved_parts = 1;
                 }
@@ -819,18 +1038,20 @@ fn transcribe_parts(
     transcribe: impl Fn(AudioFormat, Vec<u8>) -> Result<Response> + Sync,
 ) -> Result<Progress> {
     let mut audio = AudioChunks::open(File::open(path).context("Couldn't open the recording")?)?;
+    let overlap = if data.pending.as_ref().unwrap().overlap { OVERLAP_SECONDS } else { 0 };
     let mut index = 0;
     let mut offset = 0.0;
     progress(status);
     loop {
         let mut batch = Vec::with_capacity(CONCURRENT_PARTS);
         while batch.len() < CONCURRENT_PARTS {
-            let Some((wav, duration)) = audio.next_chunk(part_seconds)? else {
+            let Some((wav, duration, lead)) = audio.next_chunk(part_seconds, overlap)? else {
                 break;
             };
             let part = AudioPart {
                 index,
-                offset,
+                offset: offset - lead,
+                lead,
                 duration,
                 wav,
             };
@@ -856,23 +1077,24 @@ fn transcribe_parts(
                     let AudioPart {
                         index,
                         offset,
+                        lead,
                         duration,
                         wav,
                     } = part;
                     let result = transcribe(AudioFormat::Wav, wav)
                         .with_context(|| format!("Couldn't transcribe audio part {}", index + 1));
-                    let _ = sender.send((index, offset, duration, result));
+                    let _ = sender.send((index, offset, lead, duration, result));
                 });
             }
             drop(sender);
             let mut failure = None;
-            for (index, offset, duration, result) in results {
+            for (index, offset, lead, duration, result) in results {
                 match result {
                     Ok(response) => {
                         data.pending
                             .as_mut()
                             .unwrap()
-                            .record(index, offset, response);
+                            .record(index, offset, lead, response);
                         save(sidecar, data)?;
                         status.saved_parts += 1;
                         status.saved_seconds += duration;
@@ -907,7 +1129,7 @@ struct Word {
 }
 
 impl Response {
-    fn into_chunk(self, offset: f64) -> ChunkTranscript {
+    fn into_chunk(self, offset: f64, lead: f64) -> ChunkTranscript {
         let mut turns = self.segments.unwrap_or_default();
         if !turns.iter().any(|turn| turn.speaker.is_some()) {
             turns.clear();
@@ -936,6 +1158,7 @@ impl Response {
         }
         ChunkTranscript {
             offset,
+            lead,
             text: self.text,
             turns,
         }
@@ -1131,7 +1354,7 @@ fn whole_mp3(path: &Path, original_size: u64) -> Result<Option<Vec<u8>>> {
         Mp3Encoder::create_speech_copy(&scratch.path().join("recording.mp3"), audio.rate)?;
     let mut seconds = 0.0;
     let mut samples = Vec::with_capacity(4096);
-    while let Some((wav, duration)) = audio.next_chunk(SHORT_PART_SECONDS)? {
+    while let Some((wav, duration, _)) = audio.next_chunk(SHORT_PART_SECONDS, 0)? {
         seconds += duration;
         if seconds > WHOLE_RECORDING_SECONDS {
             return Ok(None);
@@ -1157,6 +1380,8 @@ struct AudioChunks {
     track: u32,
     channels: u16,
     rate: u32,
+    /// The last few seconds of mono audio, repeated at the start of the next part.
+    tail: std::collections::VecDeque<i16>,
 }
 
 impl AudioChunks {
@@ -1197,10 +1422,13 @@ impl AudioChunks {
             track,
             channels,
             rate,
+            tail: Default::default(),
         })
     }
 
-    fn next_chunk(&mut self, part_seconds: usize) -> Result<Option<(Vec<u8>, f64)>> {
+    /// The next part as a mono WAV, its new audio in seconds, and the seconds
+    /// of overlap from the previous part it starts with.
+    fn next_chunk(&mut self, part_seconds: usize, overlap_seconds: usize) -> Result<Option<(Vec<u8>, f64, f64)>> {
         let mut wav = Cursor::new(Vec::new());
         // Diarization operates on a single stream. Downmix only the upload copy.
         let mut writer = hound::WavWriter::new(
@@ -1212,10 +1440,15 @@ impl AudioChunks {
                 sample_format: hound::SampleFormat::Int,
             },
         )?;
+        let rate = self.rate as usize;
+        let keep = rate * overlap_seconds;
+        let lead = self.tail.len() as f64 / rate as f64;
+        for &sample in &self.tail {
+            writer.write_sample(sample)?;
+        }
         let mut frames = 0;
         let mut quiet_frames = 0;
         let mut samples = None;
-        let rate = self.rate as usize;
         loop {
             let packet = match self.format.next_packet() {
                 Ok(packet) => packet,
@@ -1248,6 +1481,12 @@ impl AudioChunks {
                 let sample = (frame.iter().map(|&value| i32::from(value)).sum::<i32>()
                     / i32::from(self.channels)) as i16;
                 writer.write_sample(sample)?;
+                if keep > 0 {
+                    if self.tail.len() == keep {
+                        self.tail.pop_front();
+                    }
+                    self.tail.push_back(sample);
+                }
                 quiet &= sample.unsigned_abs() < 256;
             }
             frames += frame_count;
@@ -1260,6 +1499,6 @@ impl AudioChunks {
             }
         }
         writer.finalize()?;
-        Ok((frames > 0).then(|| (wav.into_inner(), frames as f64 / rate as f64)))
+        Ok((frames > 0).then(|| (wav.into_inner(), frames as f64 / rate as f64, lead)))
     }
 }

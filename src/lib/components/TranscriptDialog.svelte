@@ -23,7 +23,7 @@
   const settings = $derived(app.settings?.transcription);
   const working = $derived(app.transcribingPath !== null && app.transcribingPath === take?.path);
   const vocabularyHints = $derived(settings?.model.startsWith("microsoft/mai-transcribe-2") || settings?.model === "microsoft/azure-llm-speech" || settings?.model === "nvidia/nemotron-3.5-transcribe");
-  const multipleParts = $derived((data?.speakers.at(-1)?.part ?? 0) > 1);
+  const multipleParts = $derived(!data?.linkedSpeakers && (data?.speakers.at(-1)?.part ?? 0) > 1);
   const editedNames = $derived(data?.speakers.some((speaker) => names[speaker.id]?.trim() !== speaker.name) ?? false);
   const byPart = $derived.by(() => {
     const parts = new Map<number, SpeakerSample[]>();

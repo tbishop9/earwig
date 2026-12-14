@@ -29,7 +29,7 @@ With Nemotron 3.5 Transcribe (the default for new setups) or MAI-Transcribe 2.5,
 
 Choose **Run in background** to close the transcript dialog and follow progress in Recordings. Keep Earwig running until the transcript is saved. If a request fails, retry with the same settings and context to reuse saved audio parts.
 
-Enter speaker names once, then choose **Apply to all parts** for a longer recording. Labels can switch between parts, so use **Review speaker assignments by part** to listen and correct the mapping before saving. Earwig writes `recording.transcript.md` next to `recording.mp3` and keeps `recording.mp3.transcript.json` for context, names, and retry progress.
+When a recording is sent in parts, each part repeats the last 15 seconds of the one before. Earwig matches who is talking in that shared audio to keep each speaker's label the same across parts, and shows the repeated speech once. A voice that can't be matched, for example because nobody spoke in the shared audio, gets a new label; give it the same name to merge it. Transcripts made before this change still use **Apply to all parts** and **Review speaker assignments by part**. Earwig writes `recording.transcript.md` next to `recording.mp3` and keeps `recording.mp3.transcript.json` for context, names, and retry progress.
 
 ## How it works
 

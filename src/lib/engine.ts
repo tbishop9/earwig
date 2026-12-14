@@ -96,6 +96,8 @@ export interface Transcript {
   savedChunks: number;
   pending: boolean;
   speakerLabels: boolean;
+  /** Speakers were matched across parts; each appears once. */
+  linkedSpeakers: boolean;
   speakers: SpeakerSample[];
   markdownPath: string | null;
 }
