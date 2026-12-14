@@ -25,7 +25,7 @@ Add your OpenRouter API key under **Setup → Transcription**. Earwig stores the
 
 Select **Transcribe…** on a saved recording, then add any names or terms you expect to hear. Nemotron 3.5 Transcribe and MAI-Transcribe 2.5 use comma-separated or line-separated terms as spelling hints. Earwig sends free-text context as a prompt for other models that support prompting.
 
-With Nemotron 3.5 Transcribe (the default for new setups) or MAI-Transcribe 2.5, Earwig tries a full MP3 upload for recordings up to an hour. It creates a smaller temporary MP3 when needed. If OpenRouter rejects the size, duration, or format, or the request times out, Earwig uses parts of up to three minutes. Whole-recording results let you name each detected speaker once.
+With Nemotron 3.5 Transcribe (the default for new setups) or MAI-Transcribe 2.5, Earwig tries a full MP3 upload for recordings up to an hour. It creates a smaller temporary MP3 when needed. Longer recordings go as the fewest equal MP3 parts of up to 55 minutes, so 63 minutes is two parts of about 32. If OpenRouter rejects the size, duration, or format, or the request times out, Earwig uses parts of up to three minutes instead. Whole-recording results let you name each detected speaker once.
 
 Choose **Run in background** to close the transcript dialog and follow progress in Recordings. Keep Earwig running until the transcript is saved. If a request fails, retry with the same settings and context to reuse saved audio parts.
 

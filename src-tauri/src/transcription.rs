@@ -30,6 +30,9 @@ const WHOLE_RECORDING_SECONDS: f64 = 3600.0;
 // Leave room for base64's 4:3 expansion and the JSON fields within 25 MB.
 const MAX_INLINE_AUDIO: u64 = 18_500_000;
 const LONG_PART_SECONDS: usize = 180;
+/// Longest part, as a speech MP3, for recordings too long for one request.
+/// 55 minutes plus overlap stays under the inline upload limit.
+const LARGE_PART_SECONDS: f64 = 3300.0;
 const SHORT_PART_SECONDS: usize = 90;
 const PAUSE_WINDOW_SECONDS: usize = 5;
 const CONCURRENT_PARTS: usize = 3;
@@ -51,6 +54,7 @@ mod tests {
     use earwig_engine::encoder::Mp3Encoder;
     use std::cell::Cell;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
 
     fn recording(path: &Path, seconds: usize) -> Result<()> {
         let mut encoder = Mp3Encoder::create(path, 16_000, 2, 6.0)?;
@@ -287,6 +291,54 @@ mod tests {
         );
     }
 
+    #[test]
+    fn long_recordings_use_the_fewest_equal_large_parts() {
+        assert_eq!(large_part_seconds(63.0 * 60.0), 1890 + PAUSE_WINDOW_SECONDS);
+        assert_eq!(large_part_seconds(120.0 * 60.0), 2400 + PAUSE_WINDOW_SECONDS);
+        assert_eq!(large_part_seconds(3300.0), 3300 + PAUSE_WINDOW_SECONDS);
+    }
+
+    #[test]
+    fn sends_a_long_recording_as_large_mp3_parts_and_falls_back_to_short_parts() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("Meeting.mp3");
+        // Low-rate mono keeps an hour of audio quick to encode and decode.
+        let mut encoder = Mp3Encoder::create(&path, 8_000, 1, 9.0)?;
+        let silence = vec![0.0; 8_000 * 60];
+        for _ in 0..61 {
+            encoder.encode(&silence)?;
+        }
+        encoder.finish()?;
+        let settings = TranscriptionSettings::default();
+
+        let sizes = Mutex::new(Vec::new());
+        let transcript = process(&path, &settings, "", |_| {}, |format, bytes| {
+            assert!(matches!(format, AudioFormat::Mp3));
+            sizes.lock().unwrap().push(bytes.len());
+            Ok(reply("Hello"))
+        })?;
+        assert_eq!(sizes.into_inner().unwrap().len(), 2, "two ~30-minute parts");
+        assert!(transcript.linked_speakers);
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(sidecar_path(&path))?)?;
+        let second = &saved["completed"]["chunks"][1];
+        assert!((second["lead"].as_f64().unwrap() - OVERLAP_SECONDS as f64).abs() < 0.1);
+        assert!((second["offset"].as_f64().unwrap() - (1830.0 - OVERLAP_SECONDS as f64)).abs() < 10.0);
+
+        // A provider that refuses long parts gets three-minute WAV parts instead.
+        fs::remove_file(sidecar_path(&path))?;
+        fs::remove_file(markdown_path(&path))?;
+        let wav_parts = AtomicUsize::new(0);
+        process(&path, &settings, "", |_| {}, |format, _| match format {
+            AudioFormat::Mp3 => Err(PartRequired("too long").into()),
+            AudioFormat::Wav => {
+                wav_parts.fetch_add(1, Ordering::Relaxed);
+                Ok(reply("Hello"))
+            }
+        })?;
+        assert!(wav_parts.into_inner() >= 20);
+        Ok(())
+    }
+
     fn overlapped_run(next_turns: Vec<Turn>) -> Run {
         let turn = |start: f64, end: f64, speaker: u32, text: &str| Turn {
             start,
@@ -397,6 +449,15 @@ enum RequestPlan {
     ShortParts,
     LongParts,
     WholeRecording,
+    /// A few equal MP3 parts of up to `LARGE_PART_SECONDS`.
+    LargeParts,
+}
+
+/// Length of each large part: the fewest equal parts that fit, plus a little
+/// room for the split to land on a pause.
+fn large_part_seconds(duration: f64) -> usize {
+    let parts = (duration / LARGE_PART_SECONDS).ceil().max(1.0);
+    (duration / parts).ceil() as usize + PAUSE_WINDOW_SECONDS
 }
 
 fn uses_azure(model: &str) -> bool {
@@ -948,7 +1009,7 @@ fn process(
     if !resume {
         let plan = if uses_azure(&settings.model) || settings.model == NEMOTRON_MODEL {
             if duration.is_some_and(|seconds| seconds > WHOLE_RECORDING_SECONDS) {
-                RequestPlan::LongParts
+                RequestPlan::LargeParts
             } else {
                 RequestPlan::WholeRecording
             }
@@ -998,8 +1059,25 @@ fn process(
         }
     }
 
+    if data.pending.as_ref().unwrap().plan == RequestPlan::LargeParts {
+        let seconds = large_part_seconds(duration.context("Couldn't read the recording's length")?);
+        match transcribe_parts(path, &sidecar, &mut data, seconds, AudioFormat::Mp3, status, &progress, &transcribe) {
+            Ok(done) => status = done,
+            Err(error) if error.is::<PartRequired>() => {
+                // The provider won't take parts this long. Start over in short
+                // parts; their boundaries don't line up with saved large ones.
+                let pending = data.pending.as_mut().unwrap();
+                pending.plan = RequestPlan::LongParts;
+                pending.chunks.clear();
+                save(&sidecar, &data)?;
+                status = Progress::default();
+            }
+            Err(error) => return Err(error),
+        }
+    }
+
     let plan = data.pending.as_ref().unwrap().plan;
-    if plan != RequestPlan::WholeRecording {
+    if plan == RequestPlan::LongParts || plan == RequestPlan::ShortParts {
         status.whole_recording = false;
         let seconds = match plan {
             RequestPlan::LongParts => LONG_PART_SECONDS,
@@ -1010,6 +1088,7 @@ fn process(
             &sidecar,
             &mut data,
             seconds,
+            AudioFormat::Wav,
             status,
             &progress,
             &transcribe,
@@ -1028,11 +1107,13 @@ fn process(
     Ok(data.view(path, settings))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn transcribe_parts(
     path: &Path,
     sidecar: &Path,
     data: &mut Sidecar,
     part_seconds: usize,
+    format: AudioFormat,
     mut status: Progress,
     progress: impl Fn(Progress),
     transcribe: impl Fn(AudioFormat, Vec<u8>) -> Result<Response> + Sync,
@@ -1045,7 +1126,11 @@ fn transcribe_parts(
     loop {
         let mut batch = Vec::with_capacity(CONCURRENT_PARTS);
         while batch.len() < CONCURRENT_PARTS {
-            let Some((wav, duration, lead)) = audio.next_chunk(part_seconds, overlap)? else {
+            let next = match format {
+                AudioFormat::Wav => audio.next_chunk(part_seconds, overlap)?,
+                AudioFormat::Mp3 => audio.next_mp3(part_seconds, overlap)?,
+            };
+            let Some((wav, duration, lead)) = next else {
                 break;
             };
             let part = AudioPart {
@@ -1081,8 +1166,12 @@ fn transcribe_parts(
                         duration,
                         wav,
                     } = part;
-                    let result = transcribe(AudioFormat::Wav, wav)
-                        .with_context(|| format!("Couldn't transcribe audio part {}", index + 1));
+                    let result = if wav.len() as u64 > MAX_INLINE_AUDIO {
+                        Err(PartRequired("The audio part is too large to upload").into())
+                    } else {
+                        transcribe(format, wav)
+                    }
+                    .with_context(|| format!("Couldn't transcribe audio part {}", index + 1));
                     let _ = sender.send((index, offset, lead, duration, result));
                 });
             }
@@ -1440,11 +1529,45 @@ impl AudioChunks {
                 sample_format: hound::SampleFormat::Int,
             },
         )?;
+        let read = self.read_part(part_seconds, overlap_seconds, |sample| Ok(writer.write_sample(sample)?))?;
+        writer.finalize()?;
+        Ok(read.map(|(duration, lead)| (wav.into_inner(), duration, lead)))
+    }
+
+    /// The next part as a compact mono speech MP3, like `next_chunk`.
+    fn next_mp3(&mut self, part_seconds: usize, overlap_seconds: usize) -> Result<Option<(Vec<u8>, f64, f64)>> {
+        let scratch = tempfile::tempdir().context("Couldn't prepare a temporary upload copy")?;
+        let mut encoder = Mp3Encoder::create_speech_copy(&scratch.path().join("part.mp3"), self.rate)?;
+        let mut samples = Vec::with_capacity(4096);
+        let read = self.read_part(part_seconds, overlap_seconds, |sample| {
+            samples.push(f32::from(sample) / 32768.0);
+            if samples.len() == 4096 {
+                encoder.encode(&samples)?;
+                samples.clear();
+            }
+            Ok(())
+        })?;
+        let Some((duration, lead)) = read else { return Ok(None) };
+        encoder.encode(&samples)?;
+        let bytes = fs::read(encoder.finish()?)?;
+        Ok(Some((bytes, duration, lead)))
+    }
+
+    /// Feed the next part's mono samples to `sink`: first the overlap kept
+    /// from the previous part, then up to `part_seconds` of new audio, ending
+    /// at a short pause near the limit when there is one. Returns the new
+    /// audio and overlap in seconds, or `None` at the end of the recording.
+    fn read_part(
+        &mut self,
+        part_seconds: usize,
+        overlap_seconds: usize,
+        mut sink: impl FnMut(i16) -> Result<()>,
+    ) -> Result<Option<(f64, f64)>> {
         let rate = self.rate as usize;
         let keep = rate * overlap_seconds;
         let lead = self.tail.len() as f64 / rate as f64;
         for &sample in &self.tail {
-            writer.write_sample(sample)?;
+            sink(sample)?;
         }
         let mut frames = 0;
         let mut quiet_frames = 0;
@@ -1480,7 +1603,7 @@ impl AudioChunks {
             for frame in buffer.samples().chunks_exact(usize::from(self.channels)) {
                 let sample = (frame.iter().map(|&value| i32::from(value)).sum::<i32>()
                     / i32::from(self.channels)) as i16;
-                writer.write_sample(sample)?;
+                sink(sample)?;
                 if keep > 0 {
                     if self.tail.len() == keep {
                         self.tail.pop_front();
@@ -1498,7 +1621,6 @@ impl AudioChunks {
                 break;
             }
         }
-        writer.finalize()?;
-        Ok((frames > 0).then(|| (wav.into_inner(), frames as f64 / rate as f64, lead)))
+        Ok((frames > 0).then(|| (frames as f64 / rate as f64, lead)))
     }
 }

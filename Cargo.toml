@@ -27,3 +27,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 lto = "thin"
 opt-level = 3
 strip = true
+
+# Decoding and MP3 encoding are unusably slow unoptimised, even in dev builds
+# and tests. Our own crates stay quick to rebuild.
+[profile.dev.package."*"]
+opt-level = 2
