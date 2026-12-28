@@ -12,13 +12,12 @@ use std::time::SystemTime;
 use anyhow::{bail, Context, Result};
 use earwig_engine::encoder::{partial_path, Mp3Encoder};
 use earwig_engine::naming::{sanitize, unique_path};
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::DecoderOptions;
+use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as AudioError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 /// Extensions we offer to import. Anything symphonia can decode with the
 /// enabled features.
@@ -134,38 +133,37 @@ fn convert(src: &Path, target: &Path, vbr_quality: f32, progress: &mut impl FnMu
     let pos = Arc::new(AtomicU64::new(0));
     let media = MediaSourceStream::new(Box::new(Tracked { file, pos: pos.clone() }), Default::default());
     let mut format = symphonia::default::get_probe()
-        .format(&hint, media, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default())
-        .context("Couldn't read this audio format")?
-        .format;
+        .probe(&hint, media, FormatOptions::default(), MetadataOptions::default())
+        .context("Couldn't read this audio format")?;
     let track = format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != symphonia::core::codecs::CODEC_TYPE_NULL)
+        .first_track_known_codec(TrackType::Audio)
         .context("The file contains no audio track")?;
     let track_id = track.id;
     // Packet timestamps against the stated length where known (MP4 reads its
     // index from the end first, so byte position would jump to 100%).
-    let total_ts = track.codec_params.n_frames.filter(|&n| n > 0);
+    let total_ts = track.num_frames.filter(|&n| n > 0);
+    let params = track.codec_params.as_ref().and_then(|p| p.audio()).context("The file contains no audio track")?;
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
         .context("Couldn't decode this audio format")?;
 
     let mut encoder: Option<(Mp3Encoder, u32, usize)> = None;
-    let mut buffer: Option<SampleBuffer<f32>> = None;
+    let mut samples: Vec<f32> = Vec::new();
     let mut out = Vec::new();
     let mut frames = 0u64;
     loop {
         let packet = match format.next_packet() {
-            Ok(p) => p,
+            Ok(Some(p)) => p,
+            Ok(None) => break,
             Err(AudioError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof => break,
             Err(AudioError::ResetRequired) => break,
             Err(e) => return Err(e).context("Couldn't read the file"),
         };
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
         progress(match total_ts {
-            Some(total) => (packet.ts() + packet.dur()) as f32 / total as f32,
+            Some(total) => packet.pts.saturating_add(packet.dur).get() as f32 / total as f32,
             None => pos.load(Ordering::Relaxed) as f32 / size as f32,
         }.clamp(0.0, 1.0));
         let decoded = match decoder.decode(&packet) {
@@ -174,29 +172,24 @@ fn convert(src: &Path, target: &Path, vbr_quality: f32, progress: &mut impl FnMu
             Err(AudioError::DecodeError(_)) => continue,
             Err(e) => return Err(e).context("Couldn't decode the file"),
         };
-        let spec = *decoded.spec();
+        let rate_in = decoded.spec().rate();
         let n = decoded.frames();
         if n == 0 {
             continue;
         }
-        let in_channels = spec.channels.count();
+        let in_channels = decoded.spec().channels().count();
         if encoder.is_none() {
             let channels = if in_channels == 1 { 1 } else { 2 };
-            let enc = Mp3Encoder::create_resampled(target, spec.rate, mp3_rate(spec.rate), channels, vbr_quality)?;
-            encoder = Some((enc, spec.rate, in_channels));
+            let enc = Mp3Encoder::create_resampled(target, rate_in, mp3_rate(rate_in), channels, vbr_quality)?;
+            encoder = Some((enc, rate_in, in_channels));
         }
         let (enc, rate, channels) = encoder.as_mut().expect("set above");
-        if spec.rate != *rate || in_channels != *channels {
+        if rate_in != *rate || in_channels != *channels {
             bail!("The file changes audio format partway through");
         }
-        let buf = buffer.get_or_insert_with(|| SampleBuffer::new(decoded.capacity() as u64, spec));
-        if (buf.capacity() as u64) < (decoded.capacity() * in_channels) as u64 {
-            *buf = SampleBuffer::new(decoded.capacity() as u64, spec);
-        }
-        buf.copy_interleaved_ref(decoded);
-        let samples = buf.samples();
+        decoded.copy_to_vec_interleaved(&mut samples);
         if in_channels <= 2 {
-            enc.encode(samples)?;
+            enc.encode(&samples)?;
         } else {
             // Surround: keep front left/right.
             out.clear();

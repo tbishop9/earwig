@@ -13,13 +13,12 @@ use reqwest::blocking::{multipart, Client};
 use reqwest::{redirect, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{Decoder, DecoderOptions};
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as AudioError;
-use symphonia::core::formats::{FormatOptions, FormatReader};
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 use crate::settings::TranscriptionSettings;
 
@@ -46,382 +45,6 @@ const MIN_LINK_SECONDS: f64 = 1.0;
 struct Sidecar {
     completed: Option<Run>,
     pending: Option<Run>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use earwig_engine::encoder::Mp3Encoder;
-    use std::cell::Cell;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Mutex;
-
-    fn recording(path: &Path, seconds: usize) -> Result<()> {
-        let mut encoder = Mp3Encoder::create(path, 16_000, 2, 6.0)?;
-        let silence = vec![0.0; 32_000];
-        for _ in 0..seconds {
-            encoder.encode(&silence)?;
-        }
-        encoder.finish()?;
-        Ok(())
-    }
-
-    fn reply(text: &str) -> Response {
-        serde_json::from_value(json!({
-            "text": text,
-            "segments": [{"start": 1.0, "end": 3.0, "text":text, "speaker":0}],
-            "usage": {"cost": 0.01},
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn whole_recording_uses_one_request_and_preserves_speaker_labels() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("Meeting.mp3");
-        recording(&path, 2)?;
-        let original = fs::read(&path)?;
-        let settings = TranscriptionSettings::default();
-        let requests = AtomicUsize::new(0);
-        let status = Cell::new(Progress::default());
-        let transcript = process(
-            &path,
-            &settings,
-            "Jim, Glenn",
-            |value| status.set(value),
-            |format, bytes| {
-                requests.fetch_add(1, Ordering::Relaxed);
-                assert_eq!(bytes, original);
-                let body = json_upload(&settings, "Jim, Glenn", format, &bytes);
-                assert_eq!(body["input_audio"]["format"], "mp3");
-                assert_eq!(body["provider"]["only"], json!(["morph/nvfp4"]));
-                assert_eq!(body["diarize"], true);
-                assert_eq!(body["keyterms"], json!(["Jim", "Glenn"]));
-                Ok(reply("Hello"))
-            },
-        )?;
-        assert_eq!(requests.into_inner(), 1);
-        assert!(status.get().whole_recording && status.get().finishing);
-        assert_eq!(transcript.speakers.len(), 1);
-        assert_eq!(transcript.speakers[0].part, 1);
-
-        let compressed = whole_mp3(&path, MAX_INLINE_AUDIO + 1)?.unwrap();
-        assert_eq!(fs::read(&path)?, original);
-        let copy = dir.path().join("Upload.mp3");
-        fs::write(&copy, compressed)?;
-        let mut copy = AudioChunks::open(File::open(copy)?)?;
-        assert_eq!(copy.rate, 24_000);
-        assert_eq!(copy.channels, 1);
-        assert!((copy.next_chunk(90, 0)?.unwrap().1 - 2.0).abs() < 0.1);
-        Ok(())
-    }
-
-    #[test]
-    fn retries_a_failed_long_part_without_retrying_the_full_recording() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("Meeting.mp3");
-        recording(&path, 200)?;
-        let settings = TranscriptionSettings::default();
-        let whole_requests = AtomicUsize::new(0);
-        let result = process(
-            &path,
-            &settings,
-            "Jim, Glenn",
-            |_| {},
-            |format, bytes| {
-                if matches!(format, AudioFormat::Mp3) {
-                    whole_requests.fetch_add(1, Ordering::Relaxed);
-                    return Err(PartRequired("OpenRouter timed out").into());
-                }
-                let wav = hound::WavReader::new(Cursor::new(bytes))?;
-                if wav.duration() < wav.spec().sample_rate * 60 {
-                    // The last 25 s plus 15 s repeated from part 1.
-                    assert!(wav.duration() >= wav.spec().sample_rate * 39);
-                    Ok(reply("Welcome"))
-                } else {
-                    assert!(wav.duration() >= wav.spec().sample_rate * 175);
-                    bail!("Temporary failure")
-                }
-            },
-        );
-        assert!(result.is_err());
-        assert_eq!(whole_requests.into_inner(), 1);
-        assert_eq!(read(&path, &settings)?.saved_chunks, 1);
-
-        let retried = AtomicUsize::new(0);
-        let transcript = process(
-            &path,
-            &settings,
-            "Jim, Glenn",
-            |_| {},
-            |format, bytes| {
-                assert!(matches!(format, AudioFormat::Wav));
-                let wav = hound::WavReader::new(Cursor::new(bytes))?;
-                assert!(wav.duration() >= wav.spec().sample_rate * 175);
-                retried.fetch_add(1, Ordering::Relaxed);
-                Ok(reply("Hello"))
-            },
-        )?;
-        assert_eq!(retried.into_inner(), 1);
-        // Both parts answer "speaker 0 at 1 s". Part 2's turn falls in audio
-        // part 1 already covered, so it isn't repeated.
-        assert_eq!(transcript.speakers.len(), 1);
-        assert_eq!(transcript.text.as_deref(), Some("[00:01] Speaker 1: Hello"));
-        let saved: serde_json::Value = serde_json::from_slice(&fs::read(sidecar_path(&path))?)?;
-        let part = &saved["completed"]["chunks"][1];
-        assert!((part["lead"].as_f64().unwrap() - 15.0).abs() < 0.1);
-        assert!((part["offset"].as_f64().unwrap() - 160.0).abs() < 6.0);
-        Ok(())
-    }
-
-    #[test]
-    fn resumes_a_saved_part_and_writes_named_turns_to_markdown() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("Meeting.mp3");
-        recording(&path, 100)?;
-        let settings = TranscriptionSettings {
-            model: "openai/whisper-1".into(),
-            ..TranscriptionSettings::default()
-        };
-        let uploads = AtomicUsize::new(0);
-        let first = process(
-            &path,
-            &settings,
-            "Jim, Priya",
-            |_| {},
-            |_, wav| {
-                uploads.fetch_add(1, Ordering::Relaxed);
-                let wav = hound::WavReader::new(Cursor::new(wav))?;
-                assert_eq!(wav.spec().channels, 1);
-                if wav.duration() < wav.spec().sample_rate * 20 {
-                    Ok(reply("Welcome"))
-                } else {
-                    bail!("Temporary failure")
-                }
-            },
-        );
-        assert!(first.is_err());
-        assert_eq!(uploads.into_inner(), 2);
-        assert_eq!(read(&path, &settings)?.saved_chunks, 1);
-        assert!(!markdown_path(&path).exists());
-
-        // Existing checkpoints have no request plan and used 90-second parts.
-        let checkpoint = sidecar_path(&path);
-        let mut previous: serde_json::Value = serde_json::from_slice(&fs::read(&checkpoint)?)?;
-        previous["pending"].as_object_mut().unwrap().remove("plan");
-        fs::write(&checkpoint, serde_json::to_vec(&previous)?)?;
-
-        let resumed_uploads = AtomicUsize::new(0);
-        let progress = Cell::new(Progress::default());
-        let result = process(
-            &path,
-            &settings,
-            "Jim, Priya",
-            |status| progress.set(status),
-            |_, _| {
-                resumed_uploads.fetch_add(1, Ordering::Relaxed);
-                Ok(reply("Hello"))
-            },
-        )?;
-        assert_eq!(resumed_uploads.into_inner(), 1);
-        assert_eq!(progress.get().saved_parts, 2);
-        assert!((progress.get().saved_seconds - 100.0).abs() < 1.0);
-        assert!(progress.get().finishing);
-        assert_eq!(
-            result.speakers.len(),
-            2,
-            "speaker numbers are scoped to each part"
-        );
-        assert_eq!(result.cost, Some(0.02));
-        assert_eq!(result.speakers[1].part, 2);
-        assert!(result.speakers[1].start > 85.0);
-
-        let names = BTreeMap::from([
-            (result.speakers[0].id.clone(), "Jim".into()),
-            (result.speakers[1].id.clone(), "Priya".into()),
-        ]);
-        save_speaker_names(&path, &settings, names)?;
-        let markdown = fs::read_to_string(markdown_path(&path))?;
-        assert!(markdown.contains("**[00:01] Jim:** Hello"));
-        assert!(markdown.contains("Priya:** Welcome"));
-        let renamed = crate::takes::rename(&path, "Handover")?;
-        assert!(read(&renamed, &settings)?
-            .text
-            .unwrap()
-            .contains("Priya: Welcome"));
-        assert!(markdown_path(&renamed).is_file());
-        assert!(!markdown_path(&path).exists());
-        Ok(())
-    }
-
-    #[test]
-    fn joins_consecutive_turns_by_the_same_speaker() {
-        let turn = |start: f64, speaker: u32, text: &str| Turn {
-            start,
-            end: start + 2.0,
-            text: text.into(),
-            speaker: Some(SpeakerId::Number(speaker)),
-        };
-        let run = Run {
-            source: Source { size: 0, modified: SystemTime::UNIX_EPOCH },
-            model: "m".into(),
-            language: String::new(),
-            context: String::new(),
-            speaker_labels: true,
-            plan: RequestPlan::WholeRecording,
-            chunks: vec![Some(ChunkTranscript {
-                offset: 0.0,
-                lead: 0.0,
-                text: String::new(),
-                turns: vec![
-                    turn(1.0, 0, "Keep me"),
-                    turn(3.0, 0, "talking."),
-                    turn(5.0, 1, "Okay."),
-                    turn(7.0, 0, "Right."),
-                    turn(200.0, 0, "Much later."),
-                ],
-            })],
-            cost: None,
-            names: BTreeMap::new(),
-            overlap: false,
-        };
-        assert_eq!(
-            run.render(&run.speakers(), false),
-            "[00:01] Speaker 1: Keep me talking.\n\n[00:05] Speaker 2: Okay.\n\n[00:07] Speaker 1: Right.\n\n[03:20] Speaker 1: Much later."
-        );
-    }
-
-    #[test]
-    fn long_recordings_use_the_fewest_equal_large_parts() {
-        assert_eq!(large_part_seconds(63.0 * 60.0), 1890 + PAUSE_WINDOW_SECONDS);
-        assert_eq!(large_part_seconds(120.0 * 60.0), 2400 + PAUSE_WINDOW_SECONDS);
-        assert_eq!(large_part_seconds(3300.0), 3300 + PAUSE_WINDOW_SECONDS);
-    }
-
-    #[test]
-    fn sends_a_long_recording_as_large_mp3_parts_and_falls_back_to_short_parts() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("Meeting.mp3");
-        // Low-rate mono keeps an hour of audio quick to encode and decode.
-        let mut encoder = Mp3Encoder::create(&path, 8_000, 1, 9.0)?;
-        let silence = vec![0.0; 8_000 * 60];
-        for _ in 0..61 {
-            encoder.encode(&silence)?;
-        }
-        encoder.finish()?;
-        let settings = TranscriptionSettings::default();
-
-        let sizes = Mutex::new(Vec::new());
-        let transcript = process(&path, &settings, "", |_| {}, |format, bytes| {
-            assert!(matches!(format, AudioFormat::Mp3));
-            sizes.lock().unwrap().push(bytes.len());
-            Ok(reply("Hello"))
-        })?;
-        assert_eq!(sizes.into_inner().unwrap().len(), 2, "two ~30-minute parts");
-        assert!(transcript.linked_speakers);
-        let saved: serde_json::Value = serde_json::from_slice(&fs::read(sidecar_path(&path))?)?;
-        let second = &saved["completed"]["chunks"][1];
-        assert!((second["lead"].as_f64().unwrap() - OVERLAP_SECONDS as f64).abs() < 0.1);
-        assert!((second["offset"].as_f64().unwrap() - (1830.0 - OVERLAP_SECONDS as f64)).abs() < 10.0);
-
-        // A provider that refuses long parts gets three-minute WAV parts instead.
-        fs::remove_file(sidecar_path(&path))?;
-        fs::remove_file(markdown_path(&path))?;
-        let wav_parts = AtomicUsize::new(0);
-        process(&path, &settings, "", |_| {}, |format, _| match format {
-            AudioFormat::Mp3 => Err(PartRequired("too long").into()),
-            AudioFormat::Wav => {
-                wav_parts.fetch_add(1, Ordering::Relaxed);
-                Ok(reply("Hello"))
-            }
-        })?;
-        assert!(wav_parts.into_inner() >= 20);
-        Ok(())
-    }
-
-    fn overlapped_run(next_turns: Vec<Turn>) -> Run {
-        let turn = |start: f64, end: f64, speaker: u32, text: &str| Turn {
-            start,
-            end,
-            text: text.into(),
-            speaker: Some(SpeakerId::Number(speaker)),
-        };
-        Run {
-            source: Source { size: 0, modified: SystemTime::UNIX_EPOCH },
-            model: NEMOTRON_MODEL.into(),
-            language: String::new(),
-            context: String::new(),
-            speaker_labels: true,
-            plan: RequestPlan::LongParts,
-            chunks: vec![
-                // Part 1 covers 0–180 s; Jim is speaker 0, Priya speaker 1.
-                Some(ChunkTranscript {
-                    offset: 0.0,
-                    lead: 0.0,
-                    text: String::new(),
-                    turns: vec![
-                        turn(150.0, 160.0, 0, "Earlier."),
-                        turn(166.0, 172.0, 1, "Shared words."),
-                        turn(173.0, 180.0, 0, "Cut off"),
-                    ],
-                }),
-                // Part 2 repeats 165–180 s, and numbers the voices the other way round.
-                Some(ChunkTranscript {
-                    offset: 165.0,
-                    lead: 15.0,
-                    text: String::new(),
-                    turns: next_turns,
-                }),
-            ],
-            cost: None,
-            names: BTreeMap::new(),
-            overlap: true,
-        }
-    }
-
-    #[test]
-    fn links_speakers_across_overlapping_parts_and_drops_repeated_turns() {
-        let turn = |start: f64, end: f64, speaker: u32, text: &str| Turn {
-            start,
-            end,
-            text: text.into(),
-            speaker: Some(SpeakerId::Number(speaker)),
-        };
-        let mut run = overlapped_run(vec![
-            turn(1.0, 7.0, 0, "Shared words."),
-            turn(8.0, 20.0, 1, "Cut off mid sentence."),
-            turn(25.0, 30.0, 0, "Later."),
-        ]);
-        let speakers = run.speakers();
-        assert_eq!(speakers.len(), 2, "each voice is listed once");
-        assert_eq!(speakers[0].label, "Speaker 1");
-        assert_eq!(speakers[1].label, "Speaker 2");
-        assert_eq!(
-            run.render(&speakers, false),
-            "[02:30] Speaker 1: Earlier.\n\n[02:46] Speaker 2: Shared words.\n\n[02:53] Speaker 1: Cut off mid sentence.\n\n[03:10] Speaker 2: Later."
-        );
-        run.names.insert(speakers[0].id.clone(), "Jim".into());
-        run.names.insert(speakers[1].id.clone(), "Priya".into());
-        let text = run.render(&run.speakers(), false);
-        assert!(text.ends_with("[02:53] Jim: Cut off mid sentence.\n\n[03:10] Priya: Later."), "{text}");
-    }
-
-    #[test]
-    fn keeps_unmatched_speakers_separate_and_loses_no_text() {
-        let turn = |start: f64, end: f64, speaker: u32, text: &str| Turn {
-            start,
-            end,
-            text: text.into(),
-            speaker: Some(SpeakerId::Number(speaker)),
-        };
-        // Nobody in part 2 talks during the shared audio.
-        let run = overlapped_run(vec![turn(20.0, 25.0, 0, "New voice.")]);
-        let speakers = run.speakers();
-        assert_eq!(speakers.len(), 3);
-        assert_eq!(speakers[2].label, "Speaker 3");
-        let text = run.render(&speakers, false);
-        assert!(text.contains("Speaker 1: Cut off\n\n[03:05] Speaker 3: New voice."), "{text}");
-    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1465,7 +1088,7 @@ fn whole_mp3(path: &Path, original_size: u64) -> Result<Option<Vec<u8>>> {
 
 struct AudioChunks {
     format: Box<dyn FormatReader>,
-    decoder: Box<dyn Decoder>,
+    decoder: Box<dyn AudioDecoder>,
     track: u32,
     channels: u16,
     rate: u32,
@@ -1479,29 +1102,24 @@ impl AudioChunks {
         hint.with_extension("mp3");
         let media = MediaSourceStream::new(Box::new(file), Default::default());
         let format = symphonia::default::get_probe()
-            .format(
-                &hint,
-                media,
-                &FormatOptions {
-                    enable_gapless: true,
-                    ..Default::default()
-                },
-                &MetadataOptions::default(),
-            )
-            .context("Couldn't read the recording as MP3 audio")?
-            .format;
+            .probe(&hint, media, FormatOptions::default(), MetadataOptions::default())
+            .context("Couldn't read the recording as MP3 audio")?;
         let track = format
-            .default_track()
+            .default_track(TrackType::Audio)
+            .context("The recording contains no audio track")?;
+        let params = track
+            .codec_params
+            .as_ref()
+            .and_then(|p| p.audio())
             .context("The recording contains no audio track")?;
         let decoder = symphonia::default::get_codecs()
-            .make(&track.codec_params, &DecoderOptions::default())?;
-        let channels = track
-            .codec_params
+            .make_audio_decoder(params, &AudioDecoderOptions::default())?;
+        let channels = params
             .channels
+            .as_ref()
             .context("The recording has no channel information")?
             .count() as u16;
-        let rate = track
-            .codec_params
+        let rate = params
             .sample_rate
             .context("The recording has no sample rate")?;
         let track = track.id;
@@ -1571,36 +1189,34 @@ impl AudioChunks {
         }
         let mut frames = 0;
         let mut quiet_frames = 0;
-        let mut samples = None;
+        let mut samples: Vec<i16> = Vec::new();
         loop {
             let packet = match self.format.next_packet() {
-                Ok(packet) => packet,
+                Ok(Some(packet)) => packet,
+                Ok(None) => break,
                 Err(AudioError::IoError(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
                     break
                 }
                 Err(error) => return Err(error).context("Couldn't read the recording"),
             };
-            if packet.track_id() != self.track {
+            if packet.track_id != self.track {
                 continue;
             }
             let decoded = self
                 .decoder
                 .decode(&packet)
                 .context("Couldn't decode the recording")?;
-            let spec = *decoded.spec();
             let frame_count = decoded.frames();
             if frame_count == 0 {
                 continue;
             }
             ensure!(
-                spec.rate == self.rate && spec.channels.count() == usize::from(self.channels),
+                decoded.spec().rate() == self.rate && decoded.spec().channels().count() == usize::from(self.channels),
                 "The recording changes audio format mid-file"
             );
-            let buffer = samples
-                .get_or_insert_with(|| SampleBuffer::<i16>::new(decoded.capacity() as u64, spec));
-            buffer.copy_interleaved_ref(decoded);
+            decoded.copy_to_vec_interleaved(&mut samples);
             let mut quiet = true;
-            for frame in buffer.samples().chunks_exact(usize::from(self.channels)) {
+            for frame in samples.chunks_exact(usize::from(self.channels)) {
                 let sample = (frame.iter().map(|&value| i32::from(value)).sum::<i32>()
                     / i32::from(self.channels)) as i16;
                 sink(sample)?;
@@ -1621,6 +1237,382 @@ impl AudioChunks {
                 break;
             }
         }
-        Ok((frames > 0).then(|| (frames as f64 / rate as f64, lead)))
+        Ok((frames > 0).then_some((frames as f64 / rate as f64, lead)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use earwig_engine::encoder::Mp3Encoder;
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    fn recording(path: &Path, seconds: usize) -> Result<()> {
+        let mut encoder = Mp3Encoder::create(path, 16_000, 2, 6.0)?;
+        let silence = vec![0.0; 32_000];
+        for _ in 0..seconds {
+            encoder.encode(&silence)?;
+        }
+        encoder.finish()?;
+        Ok(())
+    }
+
+    fn reply(text: &str) -> Response {
+        serde_json::from_value(json!({
+            "text": text,
+            "segments": [{"start": 1.0, "end": 3.0, "text":text, "speaker":0}],
+            "usage": {"cost": 0.01},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn whole_recording_uses_one_request_and_preserves_speaker_labels() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("Meeting.mp3");
+        recording(&path, 2)?;
+        let original = fs::read(&path)?;
+        let settings = TranscriptionSettings::default();
+        let requests = AtomicUsize::new(0);
+        let status = Cell::new(Progress::default());
+        let transcript = process(
+            &path,
+            &settings,
+            "Jim, Glenn",
+            |value| status.set(value),
+            |format, bytes| {
+                requests.fetch_add(1, Ordering::Relaxed);
+                assert_eq!(bytes, original);
+                let body = json_upload(&settings, "Jim, Glenn", format, &bytes);
+                assert_eq!(body["input_audio"]["format"], "mp3");
+                assert_eq!(body["provider"]["only"], json!(["morph/nvfp4"]));
+                assert_eq!(body["diarize"], true);
+                assert_eq!(body["keyterms"], json!(["Jim", "Glenn"]));
+                Ok(reply("Hello"))
+            },
+        )?;
+        assert_eq!(requests.into_inner(), 1);
+        assert!(status.get().whole_recording && status.get().finishing);
+        assert_eq!(transcript.speakers.len(), 1);
+        assert_eq!(transcript.speakers[0].part, 1);
+
+        let compressed = whole_mp3(&path, MAX_INLINE_AUDIO + 1)?.unwrap();
+        assert_eq!(fs::read(&path)?, original);
+        let copy = dir.path().join("Upload.mp3");
+        fs::write(&copy, compressed)?;
+        let mut copy = AudioChunks::open(File::open(copy)?)?;
+        assert_eq!(copy.rate, 24_000);
+        assert_eq!(copy.channels, 1);
+        assert!((copy.next_chunk(90, 0)?.unwrap().1 - 2.0).abs() < 0.1);
+        Ok(())
+    }
+
+    #[test]
+    fn retries_a_failed_long_part_without_retrying_the_full_recording() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("Meeting.mp3");
+        recording(&path, 200)?;
+        let settings = TranscriptionSettings::default();
+        let whole_requests = AtomicUsize::new(0);
+        let result = process(
+            &path,
+            &settings,
+            "Jim, Glenn",
+            |_| {},
+            |format, bytes| {
+                if matches!(format, AudioFormat::Mp3) {
+                    whole_requests.fetch_add(1, Ordering::Relaxed);
+                    return Err(PartRequired("OpenRouter timed out").into());
+                }
+                let wav = hound::WavReader::new(Cursor::new(bytes))?;
+                if wav.duration() < wav.spec().sample_rate * 60 {
+                    // The last 25 s plus 15 s repeated from part 1.
+                    assert!(wav.duration() >= wav.spec().sample_rate * 39);
+                    Ok(reply("Welcome"))
+                } else {
+                    assert!(wav.duration() >= wav.spec().sample_rate * 175);
+                    bail!("Temporary failure")
+                }
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(whole_requests.into_inner(), 1);
+        assert_eq!(read(&path, &settings)?.saved_chunks, 1);
+
+        let retried = AtomicUsize::new(0);
+        let transcript = process(
+            &path,
+            &settings,
+            "Jim, Glenn",
+            |_| {},
+            |format, bytes| {
+                assert!(matches!(format, AudioFormat::Wav));
+                let wav = hound::WavReader::new(Cursor::new(bytes))?;
+                assert!(wav.duration() >= wav.spec().sample_rate * 175);
+                retried.fetch_add(1, Ordering::Relaxed);
+                Ok(reply("Hello"))
+            },
+        )?;
+        assert_eq!(retried.into_inner(), 1);
+        // Both parts answer "speaker 0 at 1 s". Part 2's turn falls in audio
+        // part 1 already covered, so it isn't repeated.
+        assert_eq!(transcript.speakers.len(), 1);
+        assert_eq!(transcript.text.as_deref(), Some("[00:01] Speaker 1: Hello"));
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(sidecar_path(&path))?)?;
+        let part = &saved["completed"]["chunks"][1];
+        assert!((part["lead"].as_f64().unwrap() - 15.0).abs() < 0.1);
+        assert!((part["offset"].as_f64().unwrap() - 160.0).abs() < 6.0);
+        Ok(())
+    }
+
+    #[test]
+    fn resumes_a_saved_part_and_writes_named_turns_to_markdown() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("Meeting.mp3");
+        recording(&path, 100)?;
+        let settings = TranscriptionSettings {
+            model: "openai/whisper-1".into(),
+            ..TranscriptionSettings::default()
+        };
+        let uploads = AtomicUsize::new(0);
+        let first = process(
+            &path,
+            &settings,
+            "Jim, Priya",
+            |_| {},
+            |_, wav| {
+                uploads.fetch_add(1, Ordering::Relaxed);
+                let wav = hound::WavReader::new(Cursor::new(wav))?;
+                assert_eq!(wav.spec().channels, 1);
+                if wav.duration() < wav.spec().sample_rate * 20 {
+                    Ok(reply("Welcome"))
+                } else {
+                    bail!("Temporary failure")
+                }
+            },
+        );
+        assert!(first.is_err());
+        assert_eq!(uploads.into_inner(), 2);
+        assert_eq!(read(&path, &settings)?.saved_chunks, 1);
+        assert!(!markdown_path(&path).exists());
+
+        // Existing checkpoints have no request plan and used 90-second parts.
+        let checkpoint = sidecar_path(&path);
+        let mut previous: serde_json::Value = serde_json::from_slice(&fs::read(&checkpoint)?)?;
+        previous["pending"].as_object_mut().unwrap().remove("plan");
+        fs::write(&checkpoint, serde_json::to_vec(&previous)?)?;
+
+        let resumed_uploads = AtomicUsize::new(0);
+        let progress = Cell::new(Progress::default());
+        let result = process(
+            &path,
+            &settings,
+            "Jim, Priya",
+            |status| progress.set(status),
+            |_, _| {
+                resumed_uploads.fetch_add(1, Ordering::Relaxed);
+                Ok(reply("Hello"))
+            },
+        )?;
+        assert_eq!(resumed_uploads.into_inner(), 1);
+        assert_eq!(progress.get().saved_parts, 2);
+        assert!((progress.get().saved_seconds - 100.0).abs() < 1.0);
+        assert!(progress.get().finishing);
+        assert_eq!(
+            result.speakers.len(),
+            2,
+            "speaker numbers are scoped to each part"
+        );
+        assert_eq!(result.cost, Some(0.02));
+        assert_eq!(result.speakers[1].part, 2);
+        assert!(result.speakers[1].start > 85.0);
+
+        let names = BTreeMap::from([
+            (result.speakers[0].id.clone(), "Jim".into()),
+            (result.speakers[1].id.clone(), "Priya".into()),
+        ]);
+        save_speaker_names(&path, &settings, names)?;
+        let markdown = fs::read_to_string(markdown_path(&path))?;
+        assert!(markdown.contains("**[00:01] Jim:** Hello"));
+        assert!(markdown.contains("Priya:** Welcome"));
+        let renamed = crate::takes::rename(&path, "Handover")?;
+        assert!(read(&renamed, &settings)?
+            .text
+            .unwrap()
+            .contains("Priya: Welcome"));
+        assert!(markdown_path(&renamed).is_file());
+        assert!(!markdown_path(&path).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn joins_consecutive_turns_by_the_same_speaker() {
+        let turn = |start: f64, speaker: u32, text: &str| Turn {
+            start,
+            end: start + 2.0,
+            text: text.into(),
+            speaker: Some(SpeakerId::Number(speaker)),
+        };
+        let run = Run {
+            source: Source { size: 0, modified: SystemTime::UNIX_EPOCH },
+            model: "m".into(),
+            language: String::new(),
+            context: String::new(),
+            speaker_labels: true,
+            plan: RequestPlan::WholeRecording,
+            chunks: vec![Some(ChunkTranscript {
+                offset: 0.0,
+                lead: 0.0,
+                text: String::new(),
+                turns: vec![
+                    turn(1.0, 0, "Keep me"),
+                    turn(3.0, 0, "talking."),
+                    turn(5.0, 1, "Okay."),
+                    turn(7.0, 0, "Right."),
+                    turn(200.0, 0, "Much later."),
+                ],
+            })],
+            cost: None,
+            names: BTreeMap::new(),
+            overlap: false,
+        };
+        assert_eq!(
+            run.render(&run.speakers(), false),
+            "[00:01] Speaker 1: Keep me talking.\n\n[00:05] Speaker 2: Okay.\n\n[00:07] Speaker 1: Right.\n\n[03:20] Speaker 1: Much later."
+        );
+    }
+
+    #[test]
+    fn long_recordings_use_the_fewest_equal_large_parts() {
+        assert_eq!(large_part_seconds(63.0 * 60.0), 1890 + PAUSE_WINDOW_SECONDS);
+        assert_eq!(large_part_seconds(120.0 * 60.0), 2400 + PAUSE_WINDOW_SECONDS);
+        assert_eq!(large_part_seconds(3300.0), 3300 + PAUSE_WINDOW_SECONDS);
+    }
+
+    #[test]
+    fn sends_a_long_recording_as_large_mp3_parts_and_falls_back_to_short_parts() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("Meeting.mp3");
+        // Low-rate mono keeps an hour of audio quick to encode and decode.
+        let mut encoder = Mp3Encoder::create(&path, 8_000, 1, 9.0)?;
+        let silence = vec![0.0; 8_000 * 60];
+        for _ in 0..61 {
+            encoder.encode(&silence)?;
+        }
+        encoder.finish()?;
+        let settings = TranscriptionSettings::default();
+
+        let sizes = Mutex::new(Vec::new());
+        let transcript = process(&path, &settings, "", |_| {}, |format, bytes| {
+            assert!(matches!(format, AudioFormat::Mp3));
+            sizes.lock().unwrap().push(bytes.len());
+            Ok(reply("Hello"))
+        })?;
+        assert_eq!(sizes.into_inner().unwrap().len(), 2, "two ~30-minute parts");
+        assert!(transcript.linked_speakers);
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(sidecar_path(&path))?)?;
+        let second = &saved["completed"]["chunks"][1];
+        assert!((second["lead"].as_f64().unwrap() - OVERLAP_SECONDS as f64).abs() < 0.1);
+        assert!((second["offset"].as_f64().unwrap() - (1830.0 - OVERLAP_SECONDS as f64)).abs() < 10.0);
+
+        // A provider that refuses long parts gets three-minute WAV parts instead.
+        fs::remove_file(sidecar_path(&path))?;
+        fs::remove_file(markdown_path(&path))?;
+        let wav_parts = AtomicUsize::new(0);
+        process(&path, &settings, "", |_| {}, |format, _| match format {
+            AudioFormat::Mp3 => Err(PartRequired("too long").into()),
+            AudioFormat::Wav => {
+                wav_parts.fetch_add(1, Ordering::Relaxed);
+                Ok(reply("Hello"))
+            }
+        })?;
+        assert!(wav_parts.into_inner() >= 20);
+        Ok(())
+    }
+
+    fn overlapped_run(next_turns: Vec<Turn>) -> Run {
+        let turn = |start: f64, end: f64, speaker: u32, text: &str| Turn {
+            start,
+            end,
+            text: text.into(),
+            speaker: Some(SpeakerId::Number(speaker)),
+        };
+        Run {
+            source: Source { size: 0, modified: SystemTime::UNIX_EPOCH },
+            model: NEMOTRON_MODEL.into(),
+            language: String::new(),
+            context: String::new(),
+            speaker_labels: true,
+            plan: RequestPlan::LongParts,
+            chunks: vec![
+                // Part 1 covers 0–180 s; Jim is speaker 0, Priya speaker 1.
+                Some(ChunkTranscript {
+                    offset: 0.0,
+                    lead: 0.0,
+                    text: String::new(),
+                    turns: vec![
+                        turn(150.0, 160.0, 0, "Earlier."),
+                        turn(166.0, 172.0, 1, "Shared words."),
+                        turn(173.0, 180.0, 0, "Cut off"),
+                    ],
+                }),
+                // Part 2 repeats 165–180 s, and numbers the voices the other way round.
+                Some(ChunkTranscript {
+                    offset: 165.0,
+                    lead: 15.0,
+                    text: String::new(),
+                    turns: next_turns,
+                }),
+            ],
+            cost: None,
+            names: BTreeMap::new(),
+            overlap: true,
+        }
+    }
+
+    #[test]
+    fn links_speakers_across_overlapping_parts_and_drops_repeated_turns() {
+        let turn = |start: f64, end: f64, speaker: u32, text: &str| Turn {
+            start,
+            end,
+            text: text.into(),
+            speaker: Some(SpeakerId::Number(speaker)),
+        };
+        let mut run = overlapped_run(vec![
+            turn(1.0, 7.0, 0, "Shared words."),
+            turn(8.0, 20.0, 1, "Cut off mid sentence."),
+            turn(25.0, 30.0, 0, "Later."),
+        ]);
+        let speakers = run.speakers();
+        assert_eq!(speakers.len(), 2, "each voice is listed once");
+        assert_eq!(speakers[0].label, "Speaker 1");
+        assert_eq!(speakers[1].label, "Speaker 2");
+        assert_eq!(
+            run.render(&speakers, false),
+            "[02:30] Speaker 1: Earlier.\n\n[02:46] Speaker 2: Shared words.\n\n[02:53] Speaker 1: Cut off mid sentence.\n\n[03:10] Speaker 2: Later."
+        );
+        run.names.insert(speakers[0].id.clone(), "Jim".into());
+        run.names.insert(speakers[1].id.clone(), "Priya".into());
+        let text = run.render(&run.speakers(), false);
+        assert!(text.ends_with("[02:53] Jim: Cut off mid sentence.\n\n[03:10] Priya: Later."), "{text}");
+    }
+
+    #[test]
+    fn keeps_unmatched_speakers_separate_and_loses_no_text() {
+        let turn = |start: f64, end: f64, speaker: u32, text: &str| Turn {
+            start,
+            end,
+            text: text.into(),
+            speaker: Some(SpeakerId::Number(speaker)),
+        };
+        // Nobody in part 2 talks during the shared audio.
+        let run = overlapped_run(vec![turn(20.0, 25.0, 0, "New voice.")]);
+        let speakers = run.speakers();
+        assert_eq!(speakers.len(), 3);
+        assert_eq!(speakers[2].label, "Speaker 3");
+        let text = run.render(&speakers, false);
+        assert!(text.contains("Speaker 1: Cut off\n\n[03:05] Speaker 3: New voice."), "{text}");
     }
 }

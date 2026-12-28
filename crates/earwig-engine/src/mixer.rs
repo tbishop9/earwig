@@ -15,8 +15,10 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
+use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
 use rubato::{
-    Resampler, SincFixedOut, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+    Adjustable, Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType,
+    WindowFunction,
 };
 
 use crate::meters::Meters;
@@ -84,7 +86,7 @@ const CORRECTION_SEC: f64 = 2.0;
 
 pub struct Track {
     feed: Option<SourceFeed>,
-    resampler: SincFixedOut<f32>,
+    resampler: Async<f32>,
     read_idx: u64,
     marker: Option<Marker>,
     /// Aligned at least once since (re)open.
@@ -94,15 +96,15 @@ pub struct Track {
     pub stats: Arc<TrackStats>,
 }
 
-fn make_resampler(rate: u32) -> SincFixedOut<f32> {
+fn make_resampler(rate: u32) -> Async<f32> {
     let params = SincInterpolationParameters {
         sinc_len: 128,
-        f_cutoff: 0.925,
+        f_cutoff: Some(0.925),
         oversampling_factor: 128,
         interpolation: SincInterpolationType::Linear,
         window: WindowFunction::BlackmanHarris2,
     };
-    SincFixedOut::new(OUTPUT_RATE as f64 / rate as f64, 1.1, params, BLOCK_FRAMES, 2)
+    Async::new_sinc(OUTPUT_RATE as f64 / rate as f64, 1.1, &params, BLOCK_FRAMES, 2, FixedAsync::Output)
         .expect("valid resampler parameters")
 }
 
@@ -206,9 +208,11 @@ impl Track {
             }
         }
 
+        let input = SequentialSliceOfVecs::new(&self.in_buf, 2, need).expect("in_buf sized above");
+        let mut output = SequentialSliceOfVecs::new_mut(&mut self.out_buf, 2, BLOCK_FRAMES).expect("out_buf is one block");
         let (_, written) = self
             .resampler
-            .process_into_buffer(&self.in_buf, &mut self.out_buf, None)
+            .process_into_buffer(&input, &mut output, None)
             .expect("buffers sized by input_frames_next");
         debug_assert_eq!(written, BLOCK_FRAMES);
         &self.out_buf
